@@ -212,11 +212,12 @@ def build_analysis_graph(
         n = len(state["segments"])
 
         async def one(i: int, seg: list[Chunk]) -> dict:
-            key = f"seg|{state['work_id']}|{i}|{n}|{seg_chars}|{model}"
+            text = "\n\n".join(c.text for c in seg)
+            digest = hashlib.md5(text.encode()).hexdigest()
+            key = f"seg|{state['work_id']}|{i}|{n}|{seg_chars}|{model}|{digest}"
             hit = cache.get(key)
             if hit is not None:
                 return hit
-            text = "\n\n".join(c.text for c in seg)
             async with sem:
                 res = await llm.chat_json(
                     SEGMENT_SYSTEM,

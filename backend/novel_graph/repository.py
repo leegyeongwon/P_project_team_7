@@ -4,6 +4,9 @@ from typing import Literal, Optional, Protocol
 
 Axis = Literal["style", "content", "narrative"]
 AXES: tuple[Axis, ...] = ("style", "content", "narrative")
+# 비교 실험용: 청크 임베딩 평균 벡터
+BASELINE_AXIS = "chunk_mean"
+SimAxis = Literal["style", "content", "narrative", "chunk_mean"]
 
 
 @dataclass
@@ -34,6 +37,23 @@ class WorkFilter:
     order_by: Literal["rating", "popularity", "title"] = "rating"
 
 
+@dataclass
+class Features:
+    style_stats: list[float]
+    content_vec: list[float]
+    narrative_vec: list[float]
+    chunk_mean_vec: Optional[list[float]] = None
+
+
+@dataclass
+class WorkAnalysis:
+    summary: str
+    content_description: str
+    narrative_description: str
+    characters: list[dict] = field(default_factory=list)
+    events: list[dict] = field(default_factory=list)
+
+
 class NovelRepository(Protocol):
     async def find_work(self, title: str) -> Optional[Work]: ...
 
@@ -42,7 +62,7 @@ class NovelRepository(Protocol):
     async def get_works(self, work_ids: list[str]) -> list[Work]: ...
 
     async def similar_works(
-        self, base_work_id: str, axis: Axis, limit: int
+        self, base_work_id: str, axis: SimAxis, limit: int
     ) -> list[tuple[str, float]]:
         """축별 코사인 유사도(-1~1) 상위 작품. 기준 작품 자체는 포함해도 무방."""
         ...
@@ -52,3 +72,25 @@ class NovelRepository(Protocol):
     ) -> list[Chunk]: ...
 
     async def get_analysis(self, work_id: str) -> Optional[str]: ...
+
+
+class AnalysisStore(Protocol):
+    """작품 분석 파이프라인이 읽고 쓰는 저장소."""
+
+    async def list_work_ids(self) -> list[str]: ...
+
+    async def get_work(self, work_id: str) -> Optional[Work]: ...
+
+    async def get_chunks(self, work_id: str) -> list[Chunk]: ...
+
+    async def has_chunk_embeddings(self, work_id: str) -> bool: ...
+
+    async def save_chunk_embeddings(
+        self, work_id: str, vectors: dict[str, list[float]]
+    ) -> None: ...
+
+    async def get_chunk_embeddings(self, work_id: str) -> dict[str, list[float]]: ...
+
+    async def save_analysis(self, work_id: str, analysis: WorkAnalysis) -> None: ...
+
+    async def save_features(self, work_id: str, features: Features) -> None: ...

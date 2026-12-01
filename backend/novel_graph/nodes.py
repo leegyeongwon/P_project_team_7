@@ -5,7 +5,7 @@ from pydantic import BaseModel
 
 from .citations import verify_claims
 from .llm import chat_json, chat_text
-from .repository import AXES, Chunk, NovelRepository, WorkFilter
+from .repository import AXES, BASELINE_AXIS, Chunk, NovelRepository, WorkFilter
 from .scoring import combine_scores
 from .state import GraphState, RouterDecision
 
@@ -42,7 +42,8 @@ class GroundedAnswer(BaseModel):
     claims: list[Claim] = []
 
 
-def make_nodes(repo: NovelRepository, model: Optional[str] = None):
+def make_nodes(repo: NovelRepository, model: Optional[str] = None, mode: str = "proposed"):
+    """mode: proposed(기본) | baseline_a(청크 평균 내용 벡터 검색) | baseline_b(원문 청크만 RAG)"""
     async def route(state: GraphState) -> GraphState:
         try:
             ctx = "\n".join(f"{m['role']}: {m['content']}" for m in state.get("history", [])[-6:])
@@ -125,9 +126,14 @@ def make_nodes(repo: NovelRepository, model: Optional[str] = None):
         if base is None:
             return {"answer": "기준이 될 작품을 찾지 못했습니다. 작품 제목을 알려주세요."}
         per_axis = {}
-        for axis in AXES:
-            per_axis[axis] = dict(await repo.similar_works(base.work_id, axis, 50))
-        ranked = combine_scores(per_axis, d.weights, {base.work_id}, TOP_K)
+        if mode == "baseline_a":
+            per_axis["content"] = dict(await repo.similar_works(base.work_id, BASELINE_AXIS, 50))
+            weights = {"content": 1.0}
+        else:
+            for axis in AXES:
+                per_axis[axis] = dict(await repo.similar_works(base.work_id, axis, 50))
+            weights = d.weights
+        ranked = combine_scores(per_axis, weights, {base.work_id}, TOP_K)
         if not ranked:
             return {"answer": "유사 작품을 계산할 수 있는 특징 데이터가 없습니다."}
         titles = {w.work_id: w.title for w in await repo.get_works([r["work_id"] for r in ranked])}
@@ -155,7 +161,8 @@ def make_nodes(repo: NovelRepository, model: Optional[str] = None):
             if w is None:
                 return {"answer": "해당 작품을 찾지 못했습니다. 작품 제목을 확인해 주세요."}
             work_ids = [w.work_id]
-            analysis = await repo.get_analysis(w.work_id) or ""
+            if mode != "baseline_b":
+                analysis = await repo.get_analysis(w.work_id) or ""
         chunks: list[Chunk] = await repo.search_chunks(state["query"], work_ids, CHUNK_K)
         if not chunks:
             return {"answer": UNVERIFIABLE, "citations": []}
@@ -171,8 +178,8 @@ def make_nodes(repo: NovelRepository, model: Optional[str] = None):
             return {"error": str(e), "answer": "답변을 생성하지 못했습니다."}
         cites = verify_claims([c.model_dump() for c in res.claims], by_id)
         if not cites:
-            return {"answer": UNVERIFIABLE, "citations": []}
-        return {"answer": res.answer, "citations": cites}
+            return {"answer": UNVERIFIABLE, "citations": [], "claims_total": len(res.claims)}
+        return {"answer": res.answer, "citations": cites, "claims_total": len(res.claims)}
 
     return {
         "route": route,

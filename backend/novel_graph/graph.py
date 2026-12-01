@@ -9,8 +9,8 @@ from .state import GraphState
 TARGETS = ("clarify", "fail", "general", "search", "recommend", "grounded")
 
 
-def build_graph(repo: NovelRepository, model: Optional[str] = None):
-    n = make_nodes(repo, model)
+def build_graph(repo: NovelRepository, model: Optional[str] = None, mode: str = "proposed"):
+    n = make_nodes(repo, model, mode)
     g = StateGraph(GraphState)
     g.add_node("route", n["route"])
     for name in TARGETS:

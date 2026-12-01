@@ -31,4 +31,5 @@ class GraphState(TypedDict, total=False):
     answer: str
     works: list[dict]
     citations: list[dict]
+    claims_total: int
     error: str

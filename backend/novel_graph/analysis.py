@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Optional, TypedDict
 
 from langgraph.graph import END, START, StateGraph
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from . import llm
 from .config import (
@@ -32,6 +32,18 @@ SYNTH_SYSTEM = """당신은 소설 분석가입니다. 작품의 구간별 분�
 구간 분석에 없는 내용은 쓰지 마세요."""
 
 
+def _as_list(v):
+    if v is None:
+        return []
+    if isinstance(v, str):
+        return [x.strip(" -*	") for x in v.splitlines() if x.strip(" -*	")]
+    return v
+
+
+def _as_people(v):
+    return [{"name": x} if isinstance(x, str) else x for x in _as_list(v)]
+
+
 class SegCharacter(BaseModel):
     name: str
     aliases: list[str] = []
@@ -43,6 +55,16 @@ class SegmentResult(BaseModel):
     events: list[str] = Field(description="이 구간의 주요 사건(시간순, 1문장씩)")
     conflicts: list[str] = []
     characters: list[SegCharacter] = []
+
+    @field_validator("events", "conflicts", mode="before")
+    @classmethod
+    def _lists(cls, v):
+        return [x if isinstance(x, str) else str(x) for x in _as_list(v)]
+
+    @field_validator("characters", mode="before")
+    @classmethod
+    def _people(cls, v):
+        return _as_people(v)
 
 
 class MainCharacter(BaseModel):
@@ -57,6 +79,16 @@ class Synthesis(BaseModel):
     narrative_description: str
     characters: list[MainCharacter] = []
     turning_points: list[str] = []
+
+    @field_validator("characters", mode="before")
+    @classmethod
+    def _people(cls, v):
+        return _as_people(v)
+
+    @field_validator("turning_points", mode="before")
+    @classmethod
+    def _lists(cls, v):
+        return [x if isinstance(x, str) else str(x) for x in _as_list(v)]
 
 
 class FileCache:

@@ -2,7 +2,7 @@ import os
 
 LLM_MODEL = os.getenv("LLM_MODEL", "gemini-flash")
 ANALYSIS_MODEL = os.getenv("ANALYSIS_MODEL", LLM_MODEL)
-EMBED_MODEL = os.getenv("EMBED_MODEL", "gemini-embedding")
+EMBED_MODEL = os.getenv("EMBED_MODEL", "openai-embedding")
 EMBED_DIM = int(os.getenv("EMBED_DIM", "768"))
 
 # 청크/구간 처리 설정

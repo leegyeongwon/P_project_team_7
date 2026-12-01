@@ -1,0 +1,34 @@
+from typing import Literal, Optional, TypedDict
+
+from pydantic import BaseModel, Field
+
+Intent = Literal["general", "recommend", "search", "grounded"]
+
+
+class RouterDecision(BaseModel):
+    intent: Intent = Field(
+        description="general=작품 기본 정보/일반 문답, recommend=문체·내용·서사 기반 유사 작품 추천, "
+        "search=장르·평점 등 조건 검색, grounded=원문 근거가 필요한 질문"
+    )
+    confidence: float = Field(ge=0, le=1)
+    base_title: Optional[str] = Field(default=None, description="기준 작품 제목 (질문에서 언급된 경우)")
+    weights: dict[str, float] = Field(
+        default_factory=dict, description="style/content/narrative 가중치. 언급 없으면 비움"
+    )
+    keyword: Optional[str] = None
+    min_rating: Optional[float] = None
+    min_rating_count: Optional[int] = None
+    order_by: Literal["rating", "popularity", "title"] = "rating"
+    clarify: Optional[str] = Field(
+        default=None, description="의도·기준 작품이 불명확할 때 사용자에게 되물을 문장"
+    )
+
+
+class GraphState(TypedDict, total=False):
+    query: str
+    history: list[dict]
+    decision: RouterDecision
+    answer: str
+    works: list[dict]
+    citations: list[dict]
+    error: str

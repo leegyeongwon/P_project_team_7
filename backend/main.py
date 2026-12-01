@@ -7,6 +7,8 @@ from fastapi.responses import StreamingResponse
 from openai import AsyncOpenAI
 from pydantic import BaseModel
 
+from novel_graph.api import router as graph_router
+
 # LiteLLM 프록시(OpenAI 호환 API)를 통해 모든 LLM을 호출
 LLM_MODEL = os.getenv("LLM_MODEL", "gemini-flash")
 
@@ -15,6 +17,7 @@ client = AsyncOpenAI(
     base_url=os.environ["LITELLM_BASE_URL"],
     api_key=os.environ["LITELLM_MASTER_KEY"],
 )
+app.include_router(graph_router)
 
 
 class Message(BaseModel):

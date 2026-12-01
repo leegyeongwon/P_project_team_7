@@ -1,0 +1,32 @@
+model_list:
+  # 간단한 작업용 (빠르고 저렴)
+  - model_name: gemini-flash
+    litellm_params:
+      model: gemini/gemini-2.5-flash
+      api_key: os.environ/GEMINI_API_KEY
+
+  - model_name: claude-haiku
+    litellm_params:
+      model: anthropic/claude-haiku-5-5
+      api_key: os.environ/ANTHROPIC_API_KEY
+
+  # 복잡한 작업용 (고성능)
+  - model_name: claude-sonnet
+    litellm_params:
+      model: anthropic/claude-sonnet-5-5
+      api_key: os.environ/ANTHROPIC_API_KEY
+
+  - model_name: gpt
+    litellm_params:
+      model: openai/gpt-5
+      api_key: os.environ/OPENAI_API_KEY
+
+router_settings:
+  num_retries: 1
+  timeout: 60
+  # 왼쪽 모델이 실패하면 오른쪽 목록을 순서대로 시도
+  fallbacks:
+    - gemini-flash: [claude-haiku]
+    - claude-haiku: [gemini-flash]
+    - claude-sonnet: [gpt, gemini-flash]
+    - gpt: [claude-sonnet, gemini-flash]

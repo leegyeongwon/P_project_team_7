@@ -22,3 +22,6 @@ CREATE TABLE IF NOT EXISTS test (
     content TEXT NOT NULL,
     embedding vector(1024)   -- bge-m3는 1024차원
 );
+
+-- litellm에서 사용하는 db
+CREATE DATABASE litellm;

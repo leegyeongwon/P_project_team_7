@@ -4,14 +4,17 @@ from typing import Literal
 
 from fastapi import FastAPI
 from fastapi.responses import StreamingResponse
-from google import genai
-from google.genai import types
+from openai import AsyncOpenAI
 from pydantic import BaseModel
 
-MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+# LiteLLM 프록시(OpenAI 호환 API)를 통해 모든 LLM을 호출
+LLM_MODEL = os.getenv("LLM_MODEL", "gemini-flash")
 
 app = FastAPI()
-client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+client = AsyncOpenAI(
+    base_url=os.environ["LITELLM_BASE_URL"],
+    api_key=os.environ["LITELLM_MASTER_KEY"],
+)
 
 
 class Message(BaseModel):
@@ -31,21 +34,14 @@ def send_signal():
 
 @app.post("/chat")
 async def chat(req: ChatRequest):
-    # Gemini는 assistant 대신 "model" 역할을 사용
-    contents = [
-        types.Content(
-            role="model" if m.role == "assistant" else "user",
-            parts=[types.Part(text=m.content)],
-        )
-        for m in req.messages
-    ]
-
     async def token_stream() -> AsyncIterator[str]:
-        stream = await client.aio.models.generate_content_stream(
-            model=MODEL, contents=contents
+        stream = await client.chat.completions.create(
+            model=LLM_MODEL,
+            messages=[m.model_dump() for m in req.messages],
+            stream=True,
         )
         async for chunk in stream:
-            if chunk.text:
-                yield chunk.text
+            if chunk.choices and chunk.choices[0].delta.content:
+                yield chunk.choices[0].delta.content
 
     return StreamingResponse(token_stream(), media_type="text/plain; charset=utf-8")

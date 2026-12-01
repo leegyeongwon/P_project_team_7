@@ -29,6 +29,10 @@ SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 _VEC_COLUMN = {"content": "content_vec", "narrative": "narrative_vec", BASELINE_AXIS: "chunk_mean_vec"}
 
 
+def _to_list(v) -> list[float]:
+    return v.to_list() if hasattr(v, "to_list") else [float(x) for x in v]
+
+
 def init_schema(dsn: Optional[str] = None) -> None:
     conn = psycopg2.connect(dsn or database_url())
     try:
@@ -95,6 +99,8 @@ class PostgresRepository:
         await self._run(fn)
 
     async def load_ratings(self, rows: list[tuple[str, str, int]]) -> None:
+        rows = list({(u, w): (u, w, r) for u, w, r in rows}.values())  # (유저, 작품) 중복은 마지막 값 사용
+
         def fn(cur):
             execute_values(
                 cur,
@@ -266,7 +272,7 @@ class PostgresRepository:
     async def get_chunk_embeddings(self, work_id: str) -> dict[str, list[float]]:
         def fn(cur):
             cur.execute("SELECT chunk_id, embedding FROM ng_chunks WHERE work_id=%s AND embedding IS NOT NULL", (work_id,))
-            return {r[0]: list(map(float, r[1])) for r in cur.fetchall()}
+            return {r[0]: _to_list(r[1]) for r in cur.fetchall()}
 
         return await self._run(fn)
 

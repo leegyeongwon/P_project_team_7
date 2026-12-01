@@ -1,6 +1,6 @@
 from typing import Literal, Optional, TypedDict
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 Intent = Literal["general", "recommend", "search", "grounded"]
 
@@ -11,7 +11,7 @@ class RouterDecision(BaseModel):
         "search=장르·평점 등 조건 검색, grounded=원문 근거가 필요한 질문"
     )
     confidence: float = Field(ge=0, le=1)
-    base_title: Optional[str] = Field(default=None, description="기준 작품 제목 (질문에서 언급된 경우)")
+    base_title: Optional[str] = Field(default=None, description="기준 작품 제목. 한국어로 물어도 영어 원제로 작성 (예: 햄릿 -> Hamlet)")
     weights: dict[str, float] = Field(
         default_factory=dict, description="style/content/narrative 가중치. 언급 없으면 비움"
     )
@@ -22,6 +22,14 @@ class RouterDecision(BaseModel):
     clarify: Optional[str] = Field(
         default=None, description="의도·기준 작품이 불명확할 때 사용자에게 되물을 문장"
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_nulls(cls, data):
+        # null로 답한 필드는 기본값을 사용
+        if isinstance(data, dict):
+            return {k: v for k, v in data.items() if v is not None}
+        return data
 
 
 class GraphState(TypedDict, total=False):

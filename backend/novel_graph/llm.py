@@ -27,17 +27,19 @@ def get_client() -> AsyncOpenAI:
     return _client
 
 
-async def chat_text(system: str, user: str, model: Optional[str] = None) -> str:
+async def chat_text(system: str, user: str, model: Optional[str] = None, json_mode: bool = False) -> str:
     user = user[:MAX_INPUT_CHARS]
     last: Optional[Exception] = None
     for attempt in range(MAX_RETRIES + 1):
         try:
+            kwargs = {"response_format": {"type": "json_object"}} if json_mode else {}
             res = await get_client().chat.completions.create(
                 model=model or LLM_MODEL,
                 messages=[
                     {"role": "system", "content": system},
                     {"role": "user", "content": user},
                 ],
+                **kwargs,
             )
             return res.choices[0].message.content or ""
         except Exception as e:  # 타임아웃·호출 제한 등
@@ -51,14 +53,35 @@ def _extract_json(raw: str) -> str:
     return raw[raw.find("{") : raw.rfind("}") + 1]
 
 
+def _skeleton(schema: type[BaseModel]) -> str:
+    """스키마를 필드명: 설명/타입 형태의 간단한 예시 틀로 바꾼다."""
+    fields = {}
+    for name, f in schema.model_fields.items():
+        fields[name] = f.description or str(f.annotation).replace("typing.", "")
+    return json.dumps(fields, ensure_ascii=False, indent=1)
+
+
+def _parse(schema: type[T], raw: str) -> T:
+    data = json.loads(_extract_json(raw))
+    # 모델이 스키마 형태({"properties": {...}})로 감싸서 답한 경우 값 부분을 꺼낸다
+    if isinstance(data, dict) and "properties" in data and not (set(schema.model_fields) & set(data)):
+        inner = data["properties"]
+        if isinstance(inner, dict):
+            data = inner
+    return schema.model_validate(data)
+
+
 async def chat_json(system: str, user: str, schema: type[T], model: Optional[str] = None) -> T:
-    spec = json.dumps(schema.model_json_schema(), ensure_ascii=False)
-    sys_prompt = f"{system}\n\n반드시 아래 JSON 스키마를 따르는 JSON 객체만 출력하세요.\n{spec}"
+    sys_prompt = (
+        f"{system}\n\n출력 형식: 아래 필드를 가진 JSON 객체 하나만 출력하세요. "
+        "필드 설명은 형식 안내일 뿐이며, 설명이나 스키마를 그대로 출력하지 말고 실제 값을 채우세요.\n"
+        f"{_skeleton(schema)}"
+    )
     last: Optional[Exception] = None
-    for _ in range(2):
-        raw = await chat_text(sys_prompt, user, model)
+    for _ in range(3):
+        raw = await chat_text(sys_prompt, user, model, json_mode=True)
         try:
-            return schema.model_validate_json(_extract_json(raw))
+            return _parse(schema, raw)
         except (ValidationError, ValueError) as e:
             last = e
     raise RuntimeError(f"JSON 파싱 실패: {last}")

@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import os
 import re
 from typing import Optional, Protocol
 
@@ -23,23 +24,37 @@ class LiteLLMEmbedder:
 
     async def _one_batch(self, texts: list[str]) -> list[list[float]]:
         last: Optional[Exception] = None
-        for attempt in range(llm.MAX_RETRIES + 1):
+        attempt = rate_waits = 0
+        while attempt <= llm.MAX_RETRIES:
             try:
                 res = await llm.get_client().embeddings.create(
                     model=self.model,
                     input=[t[:8000] if t.strip() else " " for t in texts],
                     dimensions=self.dim,
+                    encoding_format="float",
                 )
                 return [d.embedding for d in sorted(res.data, key=lambda d: d.index)]
             except Exception as e:
                 last = e
-                await asyncio.sleep(2.0 * (attempt + 1))
+                msg = str(e)
+                if ("429" in msg or "RateLimit" in msg) and rate_waits < 12:
+                    # 호출 제한: 안내된 대기 시간만큼 기다린 뒤 재시도(재시도 횟수에 포함하지 않음)
+                    m = re.search(r"retry in ([\d.]+)s", msg)
+                    rate_waits += 1
+                    await asyncio.sleep(min(70.0, float(m.group(1)) + 2 if m else 30.0))
+                    continue
+                attempt += 1
+                await asyncio.sleep(2.0 * attempt)
         raise RuntimeError(f"임베딩 호출 실패: {last}")
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
         out: list[list[float]] = []
+        rpm = int(os.getenv("EMBED_RPM", "0"))  # 분당 처리할 텍스트 수 상한(0이면 제한 없음)
         for i in range(0, len(texts), self.batch):
-            out.extend(await self._one_batch(texts[i : i + self.batch]))
+            part = texts[i : i + self.batch]
+            out.extend(await self._one_batch(part))
+            if rpm:
+                await asyncio.sleep(len(part) * 60.0 / rpm)
         return out
 
 

@@ -10,6 +10,7 @@ services:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql
 
   backend:
     build: ./backend
@@ -17,8 +18,10 @@ services:
     ports:
       - "8000:8000"
     environment:
-      - DATABASE_URL=postgresql://postgres:password@db:5432/novel_db
-      - OPENAI_API_KEY=your_api_key_here
+      - DATABASE_URL=${DATABASE_URL}
+      - LITELLM_BASE_URL=http://litellm:4000
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY}
+      - LLM_MODEL=gemini-flash
     volumes:
       - ./backend:/app  # 로컬 ./backend 폴더와 컨테이너 내부 실시간 동기화
     depends_on:
@@ -30,23 +33,42 @@ services:
     ports:
       - "8501:8501"
     environment:
-      - API_BASE_URL=http://backend:8000
+      - API_BASE_URL=${API_BASE_URL}
     volumes:
       - ./frontend:/app  # 로컬 ./frontend 폴더와 컨테이너 내부 실시간 동기화
     depends_on:
       - backend
   
+  # LLM 게이트웨이: gemini / openai / claude 호출 통합, fallback 처리
+  # provider 키는 이 컨테이너에만 전달함
+  litellm:
+    image: ghcr.io/berriai/litellm:main-stable
+    container_name: novel_litellm
+    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    ports:
+      - "127.0.0.1:4000:4000"
+    environment:
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY}
+      - DATABASE_URL=postgresql://postgres:password@db:5432/litellm
+    volumes:
+      - ./litellm/config.yaml:/app/config.yaml
+  
   # 임베딩 모델은 bge-m3(임시), 환경은 cpu(추후 환경에 따라 변경 필요함)
   # 볼륨은 모델을 저장하는데 사용됨
-  embedding:
-    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.9
-    container_name: novel_embedding
-    command: --model-id BAAI/bge-m3
-    ports:
-      - "8080:80"
-    volumes:
-      - hf_cache:/data
+  # 메모리 사용량이 굉장히 큰 컨테이너라 (13GB 정도) 일단 주석처리 했음. 테스트 할 때만 사용
+  
+  #embedding:
+  #  image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.9
+  #  container_name: novel_embedding
+  #  command: --model-id BAAI/bge-m3 --max-batch-tokens 8192 --max-client-batch-size 8
+  #  ports:
+  #    - "8080:80"
+  #  volumes:
+  #    - hf_cache:/data
 
 volumes:
-  pgdata:
-  hf_cache:
+  pgdata:     # db 
+  #hf_cache:   # AI 모델 파일(bge-m3)

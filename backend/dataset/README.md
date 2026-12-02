@@ -44,6 +44,7 @@ docker compose exec backend python -m dataset.load --data data/processed --analy
 ```bash
 cd backend && python -m pytest tests/test_dataset.py
 ```
+<<<<<<< HEAD
 
 ## 5. DB 조회 API (`/db`, LLM 분석 없이 동작)
 `backend/dataset/api.py`, `main.py`에 등록되어 있습니다. 백엔드가 떠 있으면 http://localhost:8000/docs 에서 바로 써 볼 수 있습니다.
@@ -64,3 +65,5 @@ cd backend && python -m pytest tests/test_dataset.py
 ```bash
 cd backend && TEST_DATABASE_URL=postgresql://postgres:password@localhost:5432/ng_test python -m pytest tests/test_db_api.py
 ```
+=======
+>>>>>>> 5a793ef (Add preprocessing and DB loading for the gutenberg_and_goodbooks-10k dataset)

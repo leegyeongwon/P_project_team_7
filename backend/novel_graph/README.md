@@ -13,7 +13,7 @@ FastAPI에 `POST /graph/ask`로 연결되어 있고, LLM과 임베딩은 LiteLLM
 4. `docker compose up -d --build backend` 로 백엔드를 실행합니다 (의존성이 늘었으므로 build가 필요합니다).
 5. http://localhost:8000/docs 에서 `POST /graph/ask`를 테스트합니다.
 
-DB 테이블(`ng_works`, `ng_chunks`, `ng_analysis`, `ng_features`, `ng_ratings`)은 첫 호출 때 자동으로 만들어집니다 (`schema.sql`). 기존 `db/init.sql`은 사용하지 않습니다.
+DB 테이블(`ng_works`, `ng_chunks`, `ng_analysis`, `ng_features`, `ng_ratings`)은 `schema.sql` 하나로 정의합니다. DB 컨테이너를 처음 만들 때 `db/init.sql`과 함께 자동 실행되고, 백엔드 첫 호출 때도 한 번 더 확인합니다(`IF NOT EXISTS`). 데이터 적재는 `backend/dataset/README.md`를 보세요.
 
 무료 Gemini 키는 호출 한도 때문에 느릴 수 있습니다. 작품 분석(임베딩 포함)은 작품당 수 분, 근거 질의 응답은 1분 안팎이 걸릴 수 있고, 채팅 일일 한도를 넘으면 429 오류가 납니다. 작품 수가 많으면 `MAX_SEGMENTS`를 줄이거나 유료 키를 쓰세요.
 

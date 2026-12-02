@@ -10,7 +10,8 @@ services:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01_init.sql
+      - ./backend/novel_graph/schema.sql:/docker-entrypoint-initdb.d/02_schema.sql  # 팀 공용 스키마(ng_*)
 
   backend:
     build: ./backend

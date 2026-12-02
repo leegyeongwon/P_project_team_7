@@ -21,6 +21,12 @@ model_list:
       model: openai/gpt-5
       api_key: os.environ/OPENAI_API_KEY
 
+  # embedding
+  - model_name: bge-m3
+    litellm_params:
+      model: openrouter/baai/bge-m3
+      api_key: os.environ/OPENROUTER_API_KEY
+
 router_settings:
   num_retries: 1
   timeout: 60

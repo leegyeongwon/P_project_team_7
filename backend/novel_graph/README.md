@@ -12,19 +12,7 @@ FastAPI에 `POST /graph/ask`로 연결되어 있고, LLM과 임베딩은 LiteLLM
      - 임베딩: `gemini-embedding` → `openai-embedding` (Anthropic은 임베딩 모델이 없습니다)
    - 특정 모델을 우선 쓰고 싶으면 `docker-compose.yml`의 backend `environment`에 `LLM_MODEL`, `EMBED_MODEL`, `LLM_FALLBACKS`, `EMBED_FALLBACKS`를 지정합니다. 값은 `litellm/config.yaml`의 `model_name`입니다.
 2. `.env`를 바꿨다면 컨테이너를 다시 만듭니다: `docker compose up -d --force-recreate litellm backend`
-3. `litellm/config.yaml`의 `model_list`에 임베딩 모델을 추가합니다. 채팅 모델(`gemini-flash`, `gpt`, `claude-haiku`)은 이미 있습니다.
-   ```yaml
-   - model_name: gemini-embedding
-     litellm_params:
-       model: gemini/gemini-embedding-001
-       api_key: os.environ/GEMINI_API_KEY
-   # OpenAI 키가 있을 때만 (임베딩 폴백 또는 EMBED_MODEL=openai-embedding)
-   - model_name: openai-embedding
-     litellm_params:
-       model: openai/text-embedding-3-small
-       api_key: os.environ/OPENAI_API_KEY
-   ```
-   벡터 차원은 768로 고정되어 있고(`EMBED_DIM`), 요청 시 `dimensions`로 맞춥니다. 같은 DB 안에서는 한 가지 임베딩 모델로 만든 벡터만 쓰세요. 모델을 바꿨다면 작품을 다시 분석해야 합니다.
+3. 모델 설정은 `litellm/config.yaml`에 들어 있습니다 (채팅: `gemini-flash`, `gpt`, `claude-haiku`, `claude-sonnet` / 임베딩: `gemini-embedding`, `openai-embedding`). 벡터 차원은 768로 고정되어 있고(`EMBED_DIM`), 요청 시 `dimensions`로 맞춥니다. 같은 DB 안에서는 한 가지 임베딩 모델로 만든 벡터만 쓰세요. 모델을 바꿨다면 작품을 다시 분석해야 합니다.
 4. `docker compose up -d --build backend` 로 백엔드를 실행합니다 (의존성이 늘었으므로 build가 필요합니다).
 5. http://localhost:8000/docs 에서 `POST /graph/ask`를 테스트합니다.
 

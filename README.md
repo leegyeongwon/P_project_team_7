@@ -18,5 +18,16 @@ http://localhost:4000 : litellm LLM 관리 콘솔 화면. id는 'admin' , 비번
 
 참고: 현재 bge-m3 임베딩 모델 컨테이너는 메모리 사용량이 너무 커서(13GB) 일단 주석처리 해 뒀습니다. 단순 LLM 테스트에는 영향 없으나 나중에 전체 프로세스 점검 시에는 주석을 풀어야 합니다.
 
-## 모듈별 안내
-- [backend/novel_graph](backend/novel_graph/README.md) : LangGraph 질의응답·분석 파이프라인 (`POST /graph/ask`) 사용법
+## LangGraph 질의응답·분석 파이프라인 (backend/novel_graph)
+소설의 문체·내용·서사 유사도 추천, 조건 검색, 원문 근거 질의응답을 처리합니다. 자세한 사용법은 [backend/novel_graph/README.md](backend/novel_graph/README.md)를 보세요.
+
+1. `.env`에 Gemini 키 하나만 있으면 동작합니다. OpenAI·Anthropic 키가 있으면 추가로 넣을 수 있고, 기본 모델의 키가 없으면 키가 있는 모델로 자동 전환됩니다. (Anthropic은 임베딩 모델이 없어 채팅에만 사용됩니다.)
+2. `docker compose up -d --build backend` 로 백엔드를 실행합니다.
+3. http://localhost:8000/docs 에서 `POST /graph/ask`를 테스트합니다.
+
+```bash
+curl -s localhost:8000/graph/ask -H "Content-Type: application/json" \
+  -d '{"query": "Frankenstein과 비슷한 작품 추천해줘"}'
+```
+
+작품 적재·분석과 평가 실행 방법, 환경 변수는 모듈 README에 정리되어 있습니다.

@@ -2,7 +2,16 @@ import os
 
 LLM_MODEL = os.getenv("LLM_MODEL", "gemini-flash")
 ANALYSIS_MODEL = os.getenv("ANALYSIS_MODEL", LLM_MODEL)
-EMBED_MODEL = os.getenv("EMBED_MODEL", "openai-embedding")
+EMBED_MODEL = os.getenv("EMBED_MODEL", "gemini-embedding")
+
+
+def _csv(name: str, default: str) -> list[str]:
+    return [x.strip() for x in os.getenv(name, default).split(",") if x.strip()]
+
+
+# 기본 모델의 API 키가 없거나 잘못되었을 때 순서대로 시도할 모델 (LiteLLM model_name)
+LLM_FALLBACKS = _csv("LLM_FALLBACKS", "gpt,claude-haiku")
+EMBED_FALLBACKS = _csv("EMBED_FALLBACKS", "openai-embedding")
 EMBED_DIM = int(os.getenv("EMBED_DIM", "768"))
 
 # 청크/구간 처리 설정

@@ -7,7 +7,7 @@ from typing import Optional, Protocol
 import numpy as np
 
 from . import llm
-from .config import EMBED_BATCH, EMBED_DIM, EMBED_MODEL
+from .config import EMBED_BATCH, EMBED_DIM, EMBED_FALLBACKS, EMBED_MODEL
 
 
 class Embedder(Protocol):
@@ -19,22 +19,49 @@ class Embedder(Protocol):
 class LiteLLMEmbedder:
     """LiteLLM 게이트웨이(OpenAI 호환 /embeddings)를 사용하는 임베더."""
 
-    def __init__(self, model: str = EMBED_MODEL, dim: int = EMBED_DIM, batch: int = EMBED_BATCH):
+    def __init__(
+        self,
+        model: str = EMBED_MODEL,
+        dim: int = EMBED_DIM,
+        batch: int = EMBED_BATCH,
+        fallbacks: Optional[list[str]] = None,
+    ):
         self.model, self.dim, self.batch = model, dim, batch
+        self.fallbacks = EMBED_FALLBACKS if fallbacks is None else fallbacks
 
     async def _one_batch(self, texts: list[str]) -> list[list[float]]:
+        tried: list[str] = []
+        last: Optional[Exception] = None
+        for m in [self.model] + [f for f in self.fallbacks if f != self.model]:
+            if m in llm._unusable:
+                continue
+            tried.append(m)
+            try:
+                out = await self._one_batch_model(m, texts)
+                self.model = m  # 동작이 확인된 모델을 이후에도 사용
+                return out
+            except Exception as e:
+                if not llm.is_auth_error(e):
+                    raise
+                llm._unusable.add(m)  # 키가 없거나 잘못됨 → 다음 후보로
+                last = e
+        raise RuntimeError(f"사용할 수 있는 임베딩 모델이 없습니다. .env의 API 키를 확인하세요 (시도: {tried}): {last}")
+
+    async def _one_batch_model(self, model: str, texts: list[str]) -> list[list[float]]:
         last: Optional[Exception] = None
         attempt = rate_waits = 0
         while attempt <= llm.MAX_RETRIES:
             try:
                 res = await llm.get_client().embeddings.create(
-                    model=self.model,
+                    model=model,
                     input=[t[:8000] if t.strip() else " " for t in texts],
                     dimensions=self.dim,
                     encoding_format="float",
                 )
                 return [d.embedding for d in sorted(res.data, key=lambda d: d.index)]
             except Exception as e:
+                if llm.is_auth_error(e):
+                    raise
                 last = e
                 msg = str(e)
                 if "no credits" in msg or "insufficient_quota" in msg:

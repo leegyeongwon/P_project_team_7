@@ -6,7 +6,7 @@ from typing import Optional, TypeVar
 from openai import AsyncOpenAI
 from pydantic import BaseModel, ValidationError
 
-from .config import LLM_MODEL
+from .config import LLM_FALLBACKS, LLM_MODEL
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -27,14 +27,39 @@ def get_client() -> AsyncOpenAI:
     return _client
 
 
-async def chat_text(system: str, user: str, model: Optional[str] = None, json_mode: bool = False) -> str:
-    user = user[:MAX_INPUT_CHARS]
+def is_auth_error(e: Exception) -> bool:
+    """API 키가 없거나 잘못된 경우(다른 모델로 넘어가면 해결될 수 있는 오류)."""
+    msg = str(e)
+    low = msg.lower()
+    return (
+        type(e).__name__ == "AuthenticationError"
+        or "AuthenticationError" in msg
+        or "API_KEY_INVALID" in msg
+        or "invalid x-api-key" in low
+        or "incorrect api key" in low
+        or "api key not valid" in low
+    )
+
+
+_unusable: set[str] = set()  # 키 오류로 사용할 수 없다고 확인된 모델
+
+
+def candidate_models(first: Optional[str], fallbacks: Optional[list[str]] = None) -> list[str]:
+    order = [first or LLM_MODEL] + (LLM_FALLBACKS if fallbacks is None else fallbacks)
+    out: list[str] = []
+    for m in order:
+        if m not in out and m not in _unusable:
+            out.append(m)
+    return out
+
+
+async def _call(model: str, system: str, user: str, json_mode: bool) -> str:
     last: Optional[Exception] = None
     for attempt in range(MAX_RETRIES + 1):
         try:
             kwargs = {"response_format": {"type": "json_object"}} if json_mode else {}
             res = await get_client().chat.completions.create(
-                model=model or LLM_MODEL,
+                model=model,
                 messages=[
                     {"role": "system", "content": system},
                     {"role": "user", "content": user},
@@ -43,9 +68,29 @@ async def chat_text(system: str, user: str, model: Optional[str] = None, json_mo
             )
             return res.choices[0].message.content or ""
         except Exception as e:  # 타임아웃·호출 제한 등
+            if is_auth_error(e):
+                raise
             last = e
+            low = str(e).lower()
+            if json_mode and ("response_format" in low or "json_object" in low):
+                json_mode = False  # 모델이 JSON 모드를 지원하지 않으면 프롬프트 지시만으로 진행
+                continue
             await asyncio.sleep(2.0 * (attempt + 1))
     raise RuntimeError(f"LLM 호출 실패: {last}")
+
+
+async def chat_text(system: str, user: str, model: Optional[str] = None, json_mode: bool = False) -> str:
+    user = user[:MAX_INPUT_CHARS]
+    last: Optional[Exception] = None
+    for m in candidate_models(model):
+        try:
+            return await _call(m, system, user, json_mode)
+        except Exception as e:
+            if not is_auth_error(e):
+                raise
+            _unusable.add(m)  # 이 모델의 키가 없거나 잘못됨 → 다음 후보로
+            last = e
+    raise RuntimeError(f"사용할 수 있는 LLM이 없습니다. .env의 API 키를 확인하세요: {last}")
 
 
 def _extract_json(raw: str) -> str:

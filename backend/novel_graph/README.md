@@ -3,13 +3,10 @@
 소설의 문체·내용·서사 유사도 추천, 조건 검색, 원문 근거 질의응답을 처리하는 LangGraph 모듈입니다.
 FastAPI에 `POST /graph/ask`로 연결되어 있고, LLM과 임베딩은 LiteLLM 게이트웨이를 거쳐 호출합니다.
 
-## 팀원을 위한 안내
+## 안내
 0. `git pull` 후 이 브랜치(또는 머지된 main)를 받습니다.
 1. 루트의 `.env`에 API 키를 채웁니다 (`.env.example` 참고). **Gemini 키 하나면 충분합니다** (채팅·임베딩 기본값이 모두 Gemini).
    - `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`는 가지고 있을 때만 넣으면 됩니다.
-   - 기본 모델의 키가 없거나 잘못되어 있으면 키가 있는 다음 모델로 자동으로 넘어갑니다.
-     - 채팅(LLM): `gemini-flash` → `gpt` → `claude-haiku`
-     - 임베딩: `gemini-embedding` → `openai-embedding` (Anthropic은 임베딩 모델이 없습니다)
    - 특정 모델을 우선 쓰고 싶으면 `docker-compose.yml`의 backend `environment`에 `LLM_MODEL`, `EMBED_MODEL`, `LLM_FALLBACKS`, `EMBED_FALLBACKS`를 지정합니다. 값은 `litellm/config.yaml`의 `model_name`입니다.
 2. `.env`를 바꿨다면 컨테이너를 다시 만듭니다: `docker compose up -d --force-recreate litellm backend`
 3. 모델 설정은 `litellm/config.yaml`에 들어 있습니다 (채팅: `gemini-flash`, `gpt`, `claude-haiku`, `claude-sonnet` / 임베딩: `gemini-embedding`, `openai-embedding`). 벡터 차원은 768로 고정되어 있고(`EMBED_DIM`), 요청 시 `dimensions`로 맞춥니다. 같은 DB 안에서는 한 가지 임베딩 모델로 만든 벡터만 쓰세요. 모델을 바꿨다면 작품을 다시 분석해야 합니다.

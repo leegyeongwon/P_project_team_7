@@ -17,6 +17,8 @@ DB 테이블(`ng_works`, `ng_chunks`, `ng_analysis`, `ng_features`, `ng_ratings`
 
 무료 Gemini 키는 호출 한도 때문에 느릴 수 있습니다. 작품 분석(임베딩 포함)은 작품당 수 분, 근거 질의 응답은 1분 안팎이 걸릴 수 있고, 채팅 일일 한도를 넘으면 429 오류가 납니다. 작품 수가 많으면 `MAX_SEGMENTS`를 줄이거나 유료 키를 쓰세요.
 
+무료 Gemini 키는 호출 한도 때문에 느릴 수 있습니다. 작품 분석(임베딩 포함)은 작품당 수 분, 근거 질의 응답은 1분 안팎이 걸릴 수 있고, 채팅 일일 한도를 넘으면 429 오류가 납니다. 작품 수가 많으면 `MAX_SEGMENTS`를 줄이거나 유료 키를 쓰세요.
+
 ## 질문하기
 ```bash
 curl -s localhost:8000/graph/ask -H "Content-Type: application/json" \

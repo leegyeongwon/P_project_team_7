@@ -196,6 +196,22 @@ class PostgresRepository:
 
         return await self._run(fn2)
 
+    async def works_by_text(self, query: str, axis: str, limit: int) -> list[tuple[str, float]]:
+        """질의 문장을 임베딩해 작품 벡터(내용/서사/청크 평균)와의 코사인 유사도로 순위를 매긴다."""
+        if self.embedder is None:
+            raise RuntimeError("embedder가 필요합니다")
+        col = _VEC_COLUMN[axis]
+        q = np.asarray((await self.embedder.embed([query]))[0], dtype=np.float32)
+
+        def fn(cur):
+            cur.execute(
+                f"SELECT work_id, 1 - ({col} <=> %s) FROM ng_features WHERE {col} IS NOT NULL ORDER BY {col} <=> %s LIMIT %s",
+                (q, q, limit),
+            )
+            return [(r[0], float(r[1])) for r in cur.fetchall()]
+
+        return await self._run(fn)
+
     async def search_chunks(self, query: str, work_ids: Optional[list[str]], limit: int) -> list[Chunk]:
         if self.embedder is None:
             raise RuntimeError("embedder가 필요합니다")

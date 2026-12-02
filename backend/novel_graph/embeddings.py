@@ -37,6 +37,8 @@ class LiteLLMEmbedder:
             except Exception as e:
                 last = e
                 msg = str(e)
+                if "no credits" in msg or "insufficient_quota" in msg:
+                    break  # 잔액·할당량 소진은 기다려도 해결되지 않으므로 즉시 실패
                 if ("429" in msg or "RateLimit" in msg) and rate_waits < 12:
                     # 호출 제한: 안내된 대기 시간만큼 기다린 뒤 재시도(재시도 횟수에 포함하지 않음)
                     m = re.search(r"retry in ([\d.]+)s", msg)

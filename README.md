@@ -17,3 +17,6 @@ http://localhost:4000 : litellm LLM 관리 콘솔 화면. id는 'admin' , 비번
 실제 서버에 올리거나 서비스 할 때는 각 키값들을 반드시 변경해야합니다. 지금은 테스트라 .env.example에 여러가지 값들을 넣어뒀습니다.
 
 참고: 현재 bge-m3 임베딩 모델 컨테이너는 메모리 사용량이 너무 커서(13GB) 일단 주석처리 해 뒀습니다. 단순 LLM 테스트에는 영향 없으나 나중에 전체 프로세스 점검 시에는 주석을 풀어야 합니다.
+
+## 모듈별 안내
+- [backend/novel_graph](backend/novel_graph/README.md) : LangGraph 질의응답·분석 파이프라인 (`POST /graph/ask`) 사용법

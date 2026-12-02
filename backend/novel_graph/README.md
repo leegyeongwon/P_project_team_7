@@ -1,0 +1,132 @@
+# novel_graph (LangGraph 질의응답·분석 파이프라인)
+
+소설의 문체·내용·서사 유사도 추천, 조건 검색, 원문 근거 질의응답을 처리하는 LangGraph 모듈입니다.
+FastAPI에 `POST /graph/ask`로 연결되어 있고, LLM과 임베딩은 LiteLLM 게이트웨이를 거쳐 호출합니다.
+
+## 팀원을 위한 안내
+0. `git pull` 후 이 브랜치(또는 머지된 main)를 받습니다.
+1. 루트의 `.env`에 API 키를 채웁니다 (`.env.example` 참고).
+   - 채팅(LLM): `GEMINI_API_KEY` 하나만 있어도 동작합니다.
+   - 임베딩: 기본값은 OpenAI `text-embedding-3-small`이라 `OPENAI_API_KEY`가 필요합니다. 없으면 아래 3번에서 Gemini 임베딩으로 바꿀 수 있습니다.
+2. `.env`를 바꿨다면 컨테이너를 다시 만듭니다: `docker compose up -d --force-recreate litellm backend`
+3. `litellm/config.yaml`의 `model_list`에 임베딩 모델을 추가합니다 (기본값 `EMBED_MODEL=openai-embedding`).
+   ```yaml
+   - model_name: openai-embedding
+     litellm_params:
+       model: openai/text-embedding-3-small
+       api_key: os.environ/OPENAI_API_KEY
+   ```
+   Gemini 임베딩을 쓰려면 아래를 추가하고 `.env`에 `EMBED_MODEL=gemini-embedding`을 넣습니다.
+   ```yaml
+   - model_name: gemini-embedding
+     litellm_params:
+       model: gemini/gemini-embedding-001
+       api_key: os.environ/GEMINI_API_KEY
+   ```
+   벡터 차원은 768로 고정되어 있고(`EMBED_DIM`), 요청 시 `dimensions`로 맞춥니다. 임베딩 모델을 바꾸면 이미 저장된 벡터와 섞이지 않도록 작품을 다시 분석해야 합니다.
+4. `docker compose up -d --build backend` 로 백엔드를 실행합니다 (의존성이 늘었으므로 build가 필요합니다).
+5. http://localhost:8000/docs 에서 `POST /graph/ask`를 테스트합니다.
+
+DB 테이블(`ng_works`, `ng_chunks`, `ng_analysis`, `ng_features`, `ng_ratings`)은 첫 호출 때 자동으로 만들어집니다 (`schema.sql`). 기존 `db/init.sql`은 사용하지 않습니다.
+
+## 질문하기
+```bash
+curl -s localhost:8000/graph/ask -H "Content-Type: application/json" \
+  -d '{"query": "Frankenstein과 비슷한 작품 추천해줘"}'
+```
+응답: `answer`(답변), `intent`(분기), `works`(추천·검색 결과와 축별 점수), `citations`(근거 작품ID·청크ID·원문 위치·인용문).
+`history`에 이전 대화(`[{"role":"user","content":"..."}]`)를 넘기면 후속 질문을 처리합니다.
+
+| 의도 | 예시 질문 |
+|---|---|
+| 다차원 추천 | "Pride and Prejudice와 문체가 비슷한 책 알려줘" |
+| 간단 검색 | "평점 높은 소설 5개 보여줘" |
+| 근거 질의 | "Hamlet은 유령의 말이 사실인지 어떻게 확인해?" |
+| 일반 문답 | "Moby-Dick은 누가 썼어?" |
+| 모호한 질문 | 의도를 확신하지 못하면 되묻습니다 |
+
+근거 질의는 인용문이 해당 청크 원문에 실제로 있는지 검증하고, 검증된 주장만으로 답변을 만듭니다. 근거가 없으면 "확인할 수 없습니다"로 답합니다.
+
+## 작품 적재와 분석
+작품과 청크를 저장소에 넣은 뒤 분석 그래프를 실행하면 작품별 문체 통계, 내용·서사 서술 벡터, 청크 임베딩이 저장됩니다.
+아래를 `backend/ingest_example.py`로 저장하고 `docker compose exec backend python ingest_example.py`로 실행하세요.
+
+```python
+import asyncio
+from novel_graph.analysis import analyze_works, build_analysis_graph
+from novel_graph.embeddings import LiteLLMEmbedder
+from novel_graph.postgres_repo import PostgresRepository, init_schema
+from novel_graph.repository import Chunk, Work
+
+
+async def main():
+    init_schema()
+    emb = LiteLLMEmbedder()
+    repo = PostgresRepository(embedder=emb)
+    chunks = [Chunk("42671", "42671-0", 0, "청크 본문...", 0, 4000)]  # (work_id, chunk_id, seq, text, start, end)
+    await repo.upsert_work(Work("42671", "Pride and Prejudice", "Jane Austen"), chunks)
+    await repo.load_ratings([("user1", "42671", 5)])  # (user_id, work_id, rating), 평점이 있을 때만
+    graph = build_analysis_graph(repo, emb, cache_dir="/app/cache")
+    print(await analyze_works(graph, ["42671"], concurrency=2))  # 성공이면 None, 실패면 오류 메시지
+
+
+asyncio.run(main())
+```
+- 구간 분석 결과는 `cache_dir`에 저장되어 중단 후 다시 실행하면 이어서 진행합니다. 캐시 키에 구간 텍스트 해시가 들어 있어 청크가 바뀌면 자동으로 다시 분석합니다.
+- 인물은 이름이 정확히 같을 때만 병합합니다. 별칭이 불확실하면 합치지 않습니다.
+- 분석 LLM 호출이 많으므로 작품 수가 많으면 `MAX_SEGMENTS`(작품당 분석 구간 수, 기본 24)와 `ANALYSIS_CONCURRENCY`로 비용과 속도를 조절하세요.
+
+## 추천 점수
+`S = Σ w·(s+1)/2` (s는 문체·내용·서사 각 축의 코사인 유사도).
+가중치는 0 이상이고 합이 1이며 기본은 동일 가중치입니다. 값이 없는 축은 빼고 나머지로 다시 정규화하며, 기준 작품 자신은 결과에서 제외합니다.
+문체는 문장 길이 분포·대화 비율·어휘 다양성 등 8개 통계를 작품 전체 평균·표준편차로 표준화한 뒤 코사인 유사도를 구합니다.
+
+## 비교용 설정과 평가
+같은 그래프를 설정만 바꿔 비교할 수 있습니다 (`build_graph(repo, model, mode)`).
+- `proposed`: 다차원 점수 + 근거 검증 RAG
+- `baseline_a`: 청크 임베딩 평균 벡터로 내용 유사도만 검색
+- `baseline_b`: 원문 청크만 검색하는 기본 RAG
+
+평가 CLI(컨테이너 안에서 실행):
+```bash
+# 검색: 기준 작품별 유사 작품 순위를 nDCG@5로 비교 (평점 CSV의 공동 선호로 정답 생성)
+docker compose exec backend python -m novel_graph.eval.run retrieval \
+  --ratings books_ratings.csv --bases 42671,42324 --log runs.jsonl
+
+# 독해 QA: 인용 정확도, 근거 커버리지, 답변 적합성, 응답시간(중앙값/p95)
+docker compose exec backend python -m novel_graph.eval.run qa \
+  --questions questions.json --log runs.jsonl
+```
+- 평점 CSV 열: `user_id, book_id, rating, title, pg_file_id, pg_id` (조인 키는 `pg_id`)
+- `questions.json`: `[{"work": "Hamlet", "question": "..."}]` (선택: `"split": "dev"` 등을 쓰면 `--split`으로 거를 수 있음)
+- `--log`를 주면 실행 조건(모델, 임베딩, 청크 크기, top-k, 프롬프트 해시)과 결과 요약이 JSON Lines로 쌓입니다.
+- 인용 정확도와 답변 적합성은 LLM이 판정하므로 사람이 일부를 교차 확인하세요.
+
+## 환경 변수
+| 이름 | 기본값 | 설명 |
+|---|---|---|
+| `LLM_MODEL` | `gemini-flash` | 질의응답용 LiteLLM 모델명 |
+| `ANALYSIS_MODEL` | `LLM_MODEL` | 분석 그래프용 모델명 |
+| `EMBED_MODEL` | `openai-embedding` | 임베딩 모델명 |
+| `EMBED_DIM` | `768` | 임베딩 차원 (DB 컬럼과 일치해야 함) |
+| `EMBED_BATCH` | `64` | 임베딩 요청당 텍스트 수 |
+| `EMBED_RPM` | `0` | 분당 임베딩 텍스트 수 상한 (0이면 제한 없음, 무료 티어는 100 권장) |
+| `SEGMENT_CHARS` | `14000` | 분석 구간 길이(글자) |
+| `MAX_SEGMENTS` | `24` | 작품당 분석 구간 수 상한 |
+| `ANALYSIS_CONCURRENCY` | `4` | 작품 내 구간 분석 동시 호출 수 |
+| `DATABASE_URL`, `LITELLM_BASE_URL`, `LITELLM_MASTER_KEY` | `.env` | 기존 설정 그대로 사용 |
+
+## 구조
+- `graph.py`, `nodes.py`, `state.py`: 질의 그래프 (Router → general / recommend / search / grounded / clarify / fail)
+- `analysis.py`: 분석 그래프 (load → embed_chunks → style → analyze_segments → synthesize → persist)
+- `repository.py`: 저장소 인터페이스, `postgres_repo.py`(PostgreSQL+pgvector), `memory_repo.py`(테스트용 메모리 구현), `schema.sql`
+- `scoring.py`, `style.py`, `citations.py`, `vecmath.py`: 점수 결합, 문체 통계, 인용 검증, 벡터 계산
+- `embeddings.py`, `llm.py`, `config.py`: 임베딩·LLM 호출과 설정
+- `eval/`: 지표(`metrics.py`), 평점 기반 정답(`relevance.py`), 실행 조건 기록(`runlog.py`), 평가 CLI(`run.py`)
+
+테스트: `pip install pytest` 후 `cd backend && python -m pytest tests` (외부 호출 없이 실행됩니다).
+
+## 알려진 한계
+- 문체 통계의 문장 분리와 대화 비율은 영어 따옴표 규칙 기준입니다. 다른 언어에는 `style.py` 조정이 필요합니다.
+- 평점은 점수식에 쓰지 않고, 평가 정답 생성과 검색 필터에만 사용합니다.
+- LLM·임베딩 호출 한도(무료 티어 등)에 걸리면 재시도 후 해당 작품이 실패로 표시되며, 다시 실행하면 이어서 처리합니다.

@@ -2,8 +2,12 @@ import os
 
 LLM_MODEL = os.getenv("LLM_MODEL", "gemini-flash")
 ANALYSIS_MODEL = os.getenv("ANALYSIS_MODEL", LLM_MODEL)
+<<<<<<< HEAD
 # 임베딩은 LiteLLM의 bge-m3(OpenRouter 경유, 1024차원). Embedding_test.py와 같은 환경변수를 쓴다.
 EMBED_MODEL = os.getenv("EMBED_MODEL") or os.getenv("LITELLM_EMBEDDING_MODEL", "bge-m3")
+=======
+EMBED_MODEL = os.getenv("EMBED_MODEL", "gemini-embedding")
+>>>>>>> 66541e9 (Default to Gemini and fall back to available OpenAI/Anthropic keys)
 
 
 def _csv(name: str, default: str) -> list[str]:

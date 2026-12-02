@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import os
 import re
+import time
 from typing import Optional, Protocol
 
 import numpy as np
@@ -76,14 +77,45 @@ class LiteLLMEmbedder:
                 await asyncio.sleep(2.0 * attempt)
         raise RuntimeError(f"임베딩 호출 실패: {last}")
 
+    def _tpm(self) -> int:
+        """분당 토큰 상한. Gemini 무료 키는 분당 약 3만 토큰이라 기본 25000으로 제한한다(0이면 제한 없음)."""
+        default = "25000" if "gemini" in self.model else "0"
+        return int(os.getenv("EMBED_TPM", default))
+
+    @staticmethod
+    def _est_tokens(text: str) -> int:
+        return max(1, min(len(text), 8000) // 3)  # 보수적 추정(실제는 영어 약 4자/토큰)
+
+    def _groups(self, texts: list[str], tpm: int) -> list[list[str]]:
+        groups: list[list[str]] = []
+        cur: list[str] = []
+        cur_tokens = 0
+        for t in texts:
+            tok = self._est_tokens(t)
+            if cur and (len(cur) >= self.batch or (tpm and cur_tokens + tok > tpm)):
+                groups.append(cur)
+                cur, cur_tokens = [], 0
+            cur.append(t)
+            cur_tokens += tok
+        if cur:
+            groups.append(cur)
+        return groups
+
     async def embed(self, texts: list[str]) -> list[list[float]]:
         out: list[list[float]] = []
         rpm = int(os.getenv("EMBED_RPM", "0"))  # 분당 처리할 텍스트 수 상한(0이면 제한 없음)
-        for i in range(0, len(texts), self.batch):
-            part = texts[i : i + self.batch]
+        tpm = self._tpm()
+        for part in self._groups(texts, tpm):
+            t0 = time.monotonic()
             out.extend(await self._one_batch(part))
+            wait = 0.0
             if rpm:
-                await asyncio.sleep(len(part) * 60.0 / rpm)
+                wait = max(wait, len(part) * 60.0 / rpm)
+            if tpm:
+                wait = max(wait, sum(self._est_tokens(t) for t in part) * 60.0 / tpm)
+            wait -= time.monotonic() - t0
+            if wait > 0:
+                await asyncio.sleep(wait)
         return out
 
 

@@ -115,3 +115,20 @@ def test_embedding_uses_default_when_available(monkeypatch):
     emb = embeddings.LiteLLMEmbedder(dim=2)
     asyncio.run(emb.embed(["a"]))
     assert fake.calls == ["gemini-embedding"]
+
+
+def test_gemini_embedding_batches_respect_token_limit(monkeypatch):
+    monkeypatch.delenv("EMBED_TPM", raising=False)
+    emb = embeddings.LiteLLMEmbedder(dim=2, model="gemini-embedding")
+    texts = ["x" * 4000] * 64  # 청크당 약 1333 토큰으로 추정 → 25000 토큰 한도 안에서 나눠 보냄
+    groups = emb._groups(texts, emb._tpm())
+    assert len(groups) > 1
+    assert all(sum(emb._est_tokens(t) for t in g) <= 25000 for g in groups)
+    assert sum(len(g) for g in groups) == 64
+
+
+def test_non_gemini_embedding_is_not_throttled(monkeypatch):
+    monkeypatch.delenv("EMBED_TPM", raising=False)
+    emb = embeddings.LiteLLMEmbedder(dim=2, model="openai-embedding")
+    assert emb._tpm() == 0
+    assert len(emb._groups(["x" * 4000] * 64, 0)) == 1

@@ -15,6 +15,8 @@ FastAPI에 `POST /graph/ask`로 연결되어 있고, LLM과 임베딩은 LiteLLM
 
 DB 테이블(`ng_works`, `ng_chunks`, `ng_analysis`, `ng_features`, `ng_ratings`)은 첫 호출 때 자동으로 만들어집니다 (`schema.sql`). 기존 `db/init.sql`은 사용하지 않습니다.
 
+무료 Gemini 키는 호출 한도 때문에 느릴 수 있습니다. 작품 분석(임베딩 포함)은 작품당 수 분, 근거 질의 응답은 1분 안팎이 걸릴 수 있고, 채팅 일일 한도를 넘으면 429 오류가 납니다. 작품 수가 많으면 `MAX_SEGMENTS`를 줄이거나 유료 키를 쓰세요.
+
 ## 질문하기
 ```bash
 curl -s localhost:8000/graph/ask -H "Content-Type: application/json" \
@@ -98,6 +100,7 @@ docker compose exec backend python -m novel_graph.eval.run qa \
 | `EMBED_FALLBACKS` | `openai-embedding` | 키 오류 시 시도할 임베딩 모델 (쉼표 구분) |
 | `EMBED_DIM` | `768` | 임베딩 차원 (DB 컬럼과 일치해야 함) |
 | `EMBED_BATCH` | `64` | 임베딩 요청당 텍스트 수 |
+| `EMBED_TPM` | Gemini `25000`, 그 외 `0` | 분당 임베딩 토큰 상한. Gemini 무료 키는 분당 약 3만 토큰이라 기본으로 이 값에 맞춰 나눠 보냄 (유료 키면 `0`) |
 | `EMBED_RPM` | `0` | 분당 임베딩 텍스트 수 상한 (0이면 제한 없음. Gemini 무료 키는 분당 100건 제한이라 대량 분석 시 90 정도로 지정) |
 | `SEGMENT_CHARS` | `14000` | 분석 구간 길이(글자) |
 | `MAX_SEGMENTS` | `24` | 작품당 분석 구간 수 상한 |

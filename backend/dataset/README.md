@@ -44,3 +44,20 @@ docker compose exec backend python -m dataset.load --data data/processed --analy
 ```bash
 cd backend && python -m pytest tests/test_dataset.py
 ```
+
+## 5. DB 조회 API (`/db`, LLM 분석 없이 동작)
+`backend/dataset/api.py`, `main.py`에 등록되어 있습니다. 백엔드가 떠 있으면 http://localhost:8000/docs 에서 바로 써 볼 수 있습니다.
+
+| 메서드 | 경로 | 설명 |
+|---|---|---|
+| GET | `/db/stats` | 작품·청크·임베딩·평점 개수 |
+| GET | `/db/works?q=&author=&min_ratings=&sort=rating\|count\|title&limit=&offset=` | 작품 목록/검색 (평균 평점·평점 수·청크 수 포함) |
+| GET | `/db/works/{work_id}` | 작품 상세 + 평점 분포 |
+| GET | `/db/works/{work_id}/similar?limit=10` | 청크 임베딩 평균끼리의 코사인 유사도로 비슷한 작품 |
+| GET | `/db/works/{work_id}/chunks/{seq}` | 청크 원문 (인용 확인용, `start`/`end`는 본문 내 위치) |
+| POST | `/db/search` `{"query": "...", "work_ids": [..], "limit": 5}` | 질의를 bge-m3로 임베딩해 가장 가까운 청크 검색 (HNSW) |
+
+테스트 (빈 테스트용 DB 필요, 테이블을 새로 만듦):
+```bash
+cd backend && TEST_DATABASE_URL=postgresql://postgres:password@localhost:5432/ng_test python -m pytest tests/test_db_api.py
+```

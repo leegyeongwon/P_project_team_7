@@ -53,13 +53,13 @@ class LiteLLMEmbedder:
         attempt = rate_waits = 0
         while attempt <= llm.MAX_RETRIES:
             try:
+                # Embedding_test.py와 같은 방식: model + input만 보냄 (bge-m3는 1024차원 고정이라 dimensions 미지정)
                 res = await llm.get_client().embeddings.create(
                     model=model,
                     input=[t[:8000] if t.strip() else " " for t in texts],
-                    dimensions=self.dim,
                     encoding_format="float",
                 )
-                return [d.embedding for d in sorted(res.data, key=lambda d: d.index)]
+                vecs = [d.embedding for d in sorted(res.data, key=lambda d: d.index)]
             except Exception as e:
                 if llm.is_auth_error(e):
                     raise
@@ -75,6 +75,11 @@ class LiteLLMEmbedder:
                     continue
                 attempt += 1
                 await asyncio.sleep(2.0 * attempt)
+                continue
+            bad = {len(v) for v in vecs if len(v) != self.dim}
+            if bad:
+                raise RuntimeError(f"임베딩 차원 불일치: 모델 {model} 결과 {sorted(bad)}차원, 기대값 {self.dim} (EMBED_DIM과 DB 스키마 확인)")
+            return vecs
         raise RuntimeError(f"임베딩 호출 실패: {last}")
 
     def _tpm(self) -> int:

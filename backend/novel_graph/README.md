@@ -9,7 +9,7 @@ FastAPI에 `POST /graph/ask`로 연결되어 있고, LLM과 임베딩은 LiteLLM
    - `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`는 가지고 있을 때만 넣으면 됩니다.
    - 특정 모델을 우선 쓰고 싶으면 `docker-compose.yml`의 backend `environment`에 `LLM_MODEL`, `EMBED_MODEL`, `LLM_FALLBACKS`, `EMBED_FALLBACKS`를 지정합니다. 값은 `litellm/config.yaml`의 `model_name`입니다.
 2. `.env`를 바꿨다면 컨테이너를 다시 만듭니다: `docker compose up -d --force-recreate litellm backend`
-3. 모델 설정은 `litellm/config.yaml`에 들어 있습니다 (채팅: `gemini-flash`, `gpt`, `claude-haiku`, `claude-sonnet` / 임베딩: `gemini-embedding`, `openai-embedding`). 벡터 차원은 768로 고정되어 있고(`EMBED_DIM`), 요청 시 `dimensions`로 맞춥니다. 같은 DB 안에서는 한 가지 임베딩 모델로 만든 벡터만 쓰세요. 모델을 바꿨다면 작품을 다시 분석해야 합니다.
+3. 모델 설정은 `litellm/config.yaml`에 들어 있습니다 (채팅: `gemini-flash`, `gpt`, `claude-haiku`, `claude-sonnet` / 임베딩: `bge-m3`, OpenRouter 경유라 `.env`에 `OPENROUTER_API_KEY` 필요). 벡터 차원은 bge-m3에 맞춰 1024로 고정되어 있습니다(`EMBED_DIM`). 호출 방식은 루트의 `Embedding_test.py`와 같습니다. 같은 DB 안에서는 한 가지 임베딩 모델로 만든 벡터만 쓰세요. 모델을 바꿨다면 작품을 다시 분석해야 합니다.
 4. `docker compose up -d --build backend` 로 백엔드를 실행합니다 (의존성이 늘었으므로 build가 필요합니다).
 5. http://localhost:8000/docs 에서 `POST /graph/ask`를 테스트합니다.
 
@@ -96,9 +96,9 @@ docker compose exec backend python -m novel_graph.eval.run qa \
 | `LLM_MODEL` | `gemini-flash` | 질의응답용 LiteLLM 모델명 |
 | `LLM_FALLBACKS` | `gpt,claude-haiku` | 키 오류 시 순서대로 시도할 채팅 모델 (쉼표 구분) |
 | `ANALYSIS_MODEL` | `LLM_MODEL` | 분석 그래프용 모델명 |
-| `EMBED_MODEL` | `gemini-embedding` | 임베딩 모델명 |
-| `EMBED_FALLBACKS` | `openai-embedding` | 키 오류 시 시도할 임베딩 모델 (쉼표 구분) |
-| `EMBED_DIM` | `768` | 임베딩 차원 (DB 컬럼과 일치해야 함) |
+| `EMBED_MODEL` | `bge-m3` (`LITELLM_EMBEDDING_MODEL` 값이 있으면 그 값) | 임베딩 모델명 |
+| `EMBED_FALLBACKS` | (없음) | 키 오류 시 시도할 임베딩 모델 (쉼표 구분) |
+| `EMBED_DIM` | `1024` | 임베딩 차원 (DB 컬럼과 일치해야 함) |
 | `EMBED_BATCH` | `64` | 임베딩 요청당 텍스트 수 |
 | `EMBED_TPM` | Gemini `25000`, 그 외 `0` | 분당 임베딩 토큰 상한. Gemini 무료 키는 분당 약 3만 토큰이라 기본으로 이 값에 맞춰 나눠 보냄 (유료 키면 `0`) |
 | `EMBED_RPM` | `0` | 분당 임베딩 텍스트 수 상한 (0이면 제한 없음. Gemini 무료 키는 분당 100건 제한이라 대량 분석 시 90 정도로 지정) |

@@ -4,7 +4,7 @@
 - `books_ratings.csv`: goodbooks-10k 평점 215,970건 (유저 38,701명, 1~5점)
 - `texts/*.txt`: 구텐베르크 원문 161개 파일 = 작품 160개 (`Faust`와 `Faust: First Part`는 같은 pg_id라 한 작품으로 합침)
 
-DB 스키마는 `novel_graph/schema.sql`(ng_* 테이블, 768차원)을 그대로 씁니다. `work_id`는 구텐베르크 번호(`pg_id`)입니다.
+DB 스키마는 `novel_graph/schema.sql`(ng_* 테이블, 1024차원, bge-m3)을 그대로 씁니다. `work_id`는 구텐베르크 번호(`pg_id`)입니다.
 
 ## 1. 데이터 놓기
 zip을 `backend/data/raw/`에 풉니다 (이 폴더는 git에 올라가지 않습니다).

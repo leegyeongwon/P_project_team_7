@@ -1,4 +1,4 @@
--- novel_graph가 사용하는 스키마 (임베딩 차원 768)
+-- novel_graph가 사용하는 스키마 (임베딩 차원 1024)
 CREATE EXTENSION IF NOT EXISTS vector;
 
 CREATE TABLE IF NOT EXISTS ng_works (
@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS ng_chunks (
     text      TEXT NOT NULL,
     start_pos INT  NOT NULL,
     end_pos   INT  NOT NULL,
-    embedding vector(768),
+    embedding vector(1024),
     UNIQUE (work_id, seq)
 );
 CREATE INDEX IF NOT EXISTS ng_chunks_work_idx ON ng_chunks (work_id, seq);
@@ -34,9 +34,9 @@ CREATE TABLE IF NOT EXISTS ng_analysis (
 CREATE TABLE IF NOT EXISTS ng_features (
     work_id        TEXT PRIMARY KEY REFERENCES ng_works(work_id) ON DELETE CASCADE,
     style_stats    DOUBLE PRECISION[] NOT NULL,
-    content_vec    vector(768) NOT NULL,
-    narrative_vec  vector(768) NOT NULL,
-    chunk_mean_vec vector(768)
+    content_vec    vector(1024) NOT NULL,
+    narrative_vec  vector(1024) NOT NULL,
+    chunk_mean_vec vector(1024)
 );
 
 CREATE TABLE IF NOT EXISTS ng_ratings (

@@ -55,7 +55,10 @@ cd backend && python -m pytest tests/test_dataset.py
 | GET | `/db/works/{work_id}` | 작품 상세 + 평점 분포 |
 | GET | `/db/works/{work_id}/similar?limit=10` | 청크 임베딩 평균끼리의 코사인 유사도로 비슷한 작품 |
 | GET | `/db/works/{work_id}/chunks/{seq}` | 청크 원문 (인용 확인용, `start`/`end`는 본문 내 위치) |
-| POST | `/db/search` `{"query": "...", "work_ids": [..], "limit": 5}` | 질의를 bge-m3로 임베딩해 가장 가까운 청크 검색 (HNSW) |
+| POST | `/db/search` `{"query": "...", "work_ids": [..], "limit": 5}` | 질의를 bge-m3로 임베딩해 가장 가까운 청크 검색 (HNSW). 200자 미만 청크는 제외 |
+| POST | `/db/search/works` `{"query": "...", "limit": 5, "top_k": 3}` | 작품 단위 검색: 작품별 상위 `top_k` 청크 점수 평균으로 순위, 근거 청크 포함 |
+
+참고: 본문 청크 검색이라 장면·대사·고유명사가 들어간 질의에 강하고, "과학자가 만든 괴물" 같은 줄거리 요약형 질의에는 약합니다. 줄거리·주제 검색은 LLM 분석 결과(`ng_features`의 content/narrative 벡터)가 채워진 뒤 `/graph` 쪽에서 다룹니다.
 
 테스트 (빈 테스트용 DB 필요, 테이블을 새로 만듦):
 ```bash

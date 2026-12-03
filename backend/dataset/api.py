@@ -16,6 +16,8 @@ from pydantic import BaseModel, Field
 
 router = APIRouter(prefix="/db", tags=["db"])
 
+MIN_CHARS = 200  # 검색에서 뺄 짧은 청크 기준(문자)
+
 SORTS = {
     "rating": "avg_rating DESC NULLS LAST, rating_count DESC",
     "count": "rating_count DESC, avg_rating DESC NULLS LAST",
@@ -26,13 +28,14 @@ SORTS = {
 class NovelDB:
     """SQL 조회 모음. 테스트에서는 dsn과 embedder를 바꿔 끼운다."""
 
-    def __init__(self, dsn: Optional[str] = None, embedder=None, maxconn: int = 4):
+    def __init__(self, dsn: Optional[str] = None, embedder=None, maxconn: int = 4, min_chars: int = MIN_CHARS):
         from psycopg2.pool import ThreadedConnectionPool
 
         from novel_graph.config import database_url
 
         self.pool = ThreadedConnectionPool(1, maxconn, dsn or database_url())
         self._embedder = embedder
+        self.min_chars = min_chars
         self._means: Optional[tuple[list[str], np.ndarray]] = None
         self._lock = threading.Lock()
 
@@ -171,8 +174,13 @@ class NovelDB:
         return self._run(fn)
 
     # ---------- 질의 → 유사 청크 ----------
-    def search_chunks_by_vector(self, vec, work_ids: Optional[list[str]] = None, limit: int = 5, ef_search: int = 100) -> list[dict]:
+    def search_chunks_by_vector(
+        self, vec, work_ids: Optional[list[str]] = None, limit: int = 5, ef_search: int = 100, min_chars: Optional[int] = None
+    ) -> list[dict]:
+        """min_chars보다 짧은 청크(장 제목, 한두 줄짜리 조각)는 아무 질의에나 비슷하게 걸려서 뺀다."""
         q = np.asarray(vec, dtype=np.float32)
+        if min_chars is None:
+            min_chars = self.min_chars
 
         def fn(cur):
             cur.execute("SET LOCAL hnsw.ef_search = %s", (max(ef_search, limit),))
@@ -182,6 +190,9 @@ class NovelDB:
                 " FROM ng_chunks c JOIN ng_works w USING (work_id) WHERE c.embedding IS NOT NULL"
             )
             args: list = [q]
+            if min_chars:
+                sql += " AND (c.end_pos - c.start_pos) >= %s"
+                args.append(min_chars)
             if work_ids:
                 sql += " AND c.work_id = ANY(%s)"
                 args.append(work_ids)
@@ -198,6 +209,35 @@ class NovelDB:
     async def search_chunks(self, query: str, work_ids: Optional[list[str]] = None, limit: int = 5) -> list[dict]:
         vec = (await self.embedder.embed([query]))[0]
         return await asyncio.to_thread(self.search_chunks_by_vector, vec, work_ids, limit)
+
+    def search_works_by_vector(self, vec, limit: int = 5, top_k: int = 3, candidates: int = 300) -> list[dict]:
+        """작품 단위 검색: 가까운 청크 후보를 넉넉히 뽑아 작품별 상위 top_k 청크 점수 평균으로 순위를 매긴다.
+        청크 하나만 우연히 비슷한 작품보다, 여러 청크가 꾸준히 비슷한 작품이 위로 온다."""
+        hits = self.search_chunks_by_vector(vec, None, candidates, ef_search=candidates)
+        by_work: dict[str, list[dict]] = {}
+        for h in hits:
+            by_work.setdefault(h["work_id"], []).append(h)
+        ranked = []
+        for wid, hs in by_work.items():
+            hs.sort(key=lambda h: -h["score"])
+            top = [h["score"] for h in hs[:top_k]]
+            top += [0.0] * (top_k - len(top))  # 후보에 청크가 적게 걸린 작품은 불리하게
+            ranked.append((sum(top) / top_k, wid, hs[:top_k]))
+        ranked.sort(key=lambda x: -x[0])
+        ranked = ranked[:limit]
+        works = {w["work_id"]: w for w in self._works_by_ids([wid for _, wid, _ in ranked])}
+        return [
+            {
+                **works.get(wid, {"work_id": wid}),
+                "score": round(score, 4),
+                "evidence": [{k: h[k] for k in ("chunk_id", "seq", "start", "end", "score", "text")} for h in hs],
+            }
+            for score, wid, hs in ranked
+        ]
+
+    async def search_works(self, query: str, limit: int = 5, top_k: int = 3) -> list[dict]:
+        vec = (await self.embedder.embed([query]))[0]
+        return await asyncio.to_thread(self.search_works_by_vector, vec, limit, top_k)
 
 
 def _np(v) -> np.ndarray:
@@ -286,4 +326,19 @@ async def search(req: SearchRequest):
     try:
         return await get_db().search_chunks(req.query, req.work_ids, req.limit)
     except RuntimeError as e:  # 임베딩 모델 호출 실패(키 누락 등)
+        raise HTTPException(503, str(e))
+
+
+class WorkSearchRequest(BaseModel):
+    query: str = Field(min_length=1)
+    limit: int = Field(default=5, ge=1, le=50)
+    top_k: int = Field(default=3, ge=1, le=10)
+
+
+@router.post("/search/works")
+async def search_works(req: WorkSearchRequest):
+    """질의와 비슷한 작품 순위 (근거 청크 포함)."""
+    try:
+        return await get_db().search_works(req.query, req.limit, req.top_k)
+    except RuntimeError as e:
         raise HTTPException(503, str(e))

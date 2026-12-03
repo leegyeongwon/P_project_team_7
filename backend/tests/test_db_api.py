@@ -53,7 +53,7 @@ def db():
             [("u1", "1", 5), ("u2", "1", 4), ("u1", "2", 3), ("u1", "3", 2)],
         )
     conn.close()
-    d = NovelDB(dsn=DSN, embedder=emb)
+    d = NovelDB(dsn=DSN, embedder=emb, min_chars=0)  # 테스트 청크는 짧아서 길이 필터 끔
     yield d
     d.close()
 
@@ -95,6 +95,22 @@ def test_search_chunks(db):
     assert {h["work_id"] for h in only} == {"3"}
 
 
+def test_search_skips_short_chunks(db):
+    from dataset import api
+
+    vec = asyncio.run(db.embedder.embed(["whale"]))[0]
+    assert db.search_chunks_by_vector(vec, limit=10)
+    assert db.search_chunks_by_vector(vec, limit=10, min_chars=1000) == []
+    assert api.MIN_CHARS == 200
+
+
+def test_search_works_groups_by_work(db):
+    res = asyncio.run(db.search_works("village love marriage", limit=3, top_k=2))
+    assert res[0]["work_id"] == "3" and res[0]["title"] == "Emma"
+    assert len(res[0]["evidence"]) == 2 and res[0]["score"] >= res[-1]["score"]
+    assert len({r["work_id"] for r in res}) == len(res)
+
+
 def test_router(db):
     from fastapi.testclient import TestClient
     from fastapi import FastAPI
@@ -111,3 +127,5 @@ def test_router(db):
     assert c.get("/db/works/1/similar").json()[0]["work_id"] == "2"
     r = c.post("/db/search", json={"query": "village love", "limit": 2}).json()
     assert r[0]["work_id"] == "3"
+    r = c.post("/db/search/works", json={"query": "whale ship sea", "limit": 2}).json()
+    assert {x["work_id"] for x in r} == {"1", "2"}

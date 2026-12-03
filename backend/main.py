@@ -4,7 +4,8 @@ from typing import Literal
 
 from fastapi import FastAPI
 from fastapi.responses import StreamingResponse
-from openai import AsyncOpenAI
+from langfuse import observe
+from langfuse.openai import AsyncOpenAI  # openai 대신
 from pydantic import BaseModel
 
 # LiteLLM 프록시(OpenAI 호환 API)를 통해 모든 LLM을 호출
@@ -26,22 +27,21 @@ class ChatRequest(BaseModel):
     messages: list[Message]
 
 
-@app.get("/check_signal")
-def send_signal():
-    # 이 부분에 DB 조회 로직을 추가
-    return {"message": "수신 완료"}
-
+@observe(name="chat")
+async def token_stream(messages: list[dict]) -> AsyncIterator[str]:
+    stream = await client.chat.completions.create(
+        model=LLM_MODEL,
+        messages=messages,
+        stream=True,
+        stream_options={"include_usage": True},  # 토큰 수 기록
+    )
+    async for chunk in stream:
+        if chunk.choices and chunk.choices[0].delta.content:
+            yield chunk.choices[0].delta.content
 
 @app.post("/chat")
 async def chat(req: ChatRequest):
-    async def token_stream() -> AsyncIterator[str]:
-        stream = await client.chat.completions.create(
-            model=LLM_MODEL,
-            messages=[m.model_dump() for m in req.messages],
-            stream=True,
-        )
-        async for chunk in stream:
-            if chunk.choices and chunk.choices[0].delta.content:
-                yield chunk.choices[0].delta.content
-
-    return StreamingResponse(token_stream(), media_type="text/plain; charset=utf-8")
+    messages = [m.model_dump() for m in req.messages]
+    return StreamingResponse(
+        token_stream(messages), media_type="text/plain; charset=utf-8"
+    )

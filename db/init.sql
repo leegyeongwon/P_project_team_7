@@ -25,3 +25,6 @@ CREATE TABLE IF NOT EXISTS test (
 
 -- litellm에서 사용하는 db
 CREATE DATABASE litellm;
+
+-- langfuse에서 사용하는 db
+CREATE DATABASE langfuse;

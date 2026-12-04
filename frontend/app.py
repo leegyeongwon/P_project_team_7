@@ -11,13 +11,16 @@ if "messages" not in st.session_state:
     st.session_state.messages = []
 
 
-def stream_answer(messages: list[dict]):
-    with requests.post(
-        f"{API_BASE_URL}/chat", json={"messages": messages}, stream=True, timeout=60
-    ) as response:
-        response.raise_for_status()
-        response.encoding = "utf-8"
-        yield from response.iter_content(chunk_size=None, decode_unicode=True)
+def ask(messages: list[dict]) -> str:
+    # /graph/ask: 마지막 메시지는 query, 이전 대화는 history
+    *history, last = messages
+    response = requests.post(
+        f"{API_BASE_URL}/graph/ask",
+        json={"query": last["content"], "history": history},
+        timeout=180,
+    )
+    response.raise_for_status()
+    return response.json()["answer"]
 
 
 # 이전 대화 출력
@@ -31,6 +34,7 @@ if prompt := st.chat_input("프롬프트를 입력하세요"):
         st.write(prompt)
 
     with st.chat_message("assistant"):
-        # write_stream은 스트리밍이 끝나면 전체 텍스트를 반환
-        answer = st.write_stream(stream_answer(st.session_state.messages))
+        with st.spinner("답변 생성 중..."):
+            answer = ask(st.session_state.messages)
+        st.write(answer)
     st.session_state.messages.append({"role": "assistant", "content": answer})

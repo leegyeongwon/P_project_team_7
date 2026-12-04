@@ -1,5 +1,5 @@
 # 파이썬 3.10 버전 이미지 사용
-FROM python:3.10-slim
+FROM python:3.12-slim
 
 # 작업 디렉토리 설정
 WORKDIR /app

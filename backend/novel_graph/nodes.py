@@ -1,4 +1,5 @@
 import json
+import math
 from typing import Optional
 
 from pydantic import BaseModel
@@ -6,7 +7,8 @@ from pydantic import BaseModel
 from .citations import verify_claims
 from .llm import chat_json, chat_text
 from .repository import AXES, BASELINE_AXIS, Chunk, NovelRepository, WorkFilter
-from .scoring import combine_scores
+from .config import SIM_CANDIDATES, TEXT_CHUNK_WEIGHT
+from .scoring import blend_z, combine_scores
 from .state import GraphState, RouterDecision
 
 CONFIDENCE_THRESHOLD = 0.5
@@ -17,10 +19,10 @@ UNVERIFIABLE = "제공된 원문에서 근거를 확인할 수 없습니다."
 
 ROUTER_SYSTEM = """당신은 소설 탐색 서비스의 질의 분류기입니다. 사용자의 질문을 분석해 의도와 파라미터를 추출하세요.
 - general: 작품 정보, 일반 문답
-- recommend: '문체/소재(내용)/서사가 비슷한 작품' 같은 유사 작품 추천. weights에 style, content, narrative 키로 강조 정도를 넣음
+- recommend: '문체/소재(내용)/서사가 비슷한 작품' 같은 유사 작품 추천. weights에 style, content, narrative 키로 강조 정도를 넣음. 기준 작품이 있으면 base_title, 기준 작품 없이 원하는 소재·줄거리·분위기를 설명하면 description에 영어로 씀
 - search: 평점, 인기, 키워드 같은 조건으로 목록 검색
 - grounded: 줄거리·인물·장면·문체에 대해 원문 근거가 필요한 질문
-기준 작품이 필요한데 특정할 수 없거나 의도가 불분명하면 clarify에 되묻는 문장을 쓰세요."""
+추천인데 기준 작품도 설명도 없거나 의도가 불분명하면 clarify에 되묻는 문장을 쓰세요."""
 
 GENERAL_SYSTEM = (
     "당신은 소설 도서 안내자입니다. 제공된 작품 정보 범위에서만 한국어로 간결하게 답하고, "
@@ -31,6 +33,16 @@ GROUNDED_SYSTEM = """당신은 소설 독해 도우미입니다. <source> 안의
 제공된 원문과 분석에서 확인되는 내용만 한국어로 답하세요. 근거가 없으면 answer에 확인할 수 없다고 쓰고 claims를 비우세요.
 answer에는 한 문단의 요약을 쓰고, 답변에 담긴 모든 사실 주장을 claims에 빠짐없이 나열하세요.
 각 claims 항목: claim(주장 한 문장), chunk_id(근거 청크), quote(해당 청크에서 그대로 복사한 원문 문장)."""
+
+
+TEXT_AXES = ("content", "narrative")  # 문장 설명으로는 문체를 비교할 수 없음
+
+
+async def text_similarities(repo: NovelRepository, text: str, axis: str) -> dict[str, float]:
+    """문장 설명과 작품의 유사도. 분석 서술 벡터(내용/서사)와 원문 청크 평균 벡터를 각각 표준화해 결합."""
+    sims = dict(await repo.works_by_text(text, axis, SIM_CANDIDATES))
+    chunk = dict(await repo.works_by_text(text, BASELINE_AXIS, SIM_CANDIDATES))
+    return blend_z({axis: sims, BASELINE_AXIS: chunk}, {axis: 1.0 - TEXT_CHUNK_WEIGHT, BASELINE_AXIS: TEXT_CHUNK_WEIGHT})
 
 
 class Claim(BaseModel):
@@ -125,17 +137,39 @@ def make_nodes(repo: NovelRepository, model: Optional[str] = None, mode: str = "
     async def recommend(state: GraphState) -> GraphState:
         d = state["decision"]
         base = await repo.find_work(d.base_title) if d.base_title else None
+        if base is None and d.description:
+            return await recommend_by_text(d)
         if base is None:
             return {"answer": "기준이 될 작품을 찾지 못했습니다. 작품 제목을 알려주세요."}
         per_axis = {}
         if mode == "baseline_a":
-            per_axis["content"] = dict(await repo.similar_works(base.work_id, BASELINE_AXIS, 50))
+            per_axis["content"] = dict(await repo.similar_works(base.work_id, BASELINE_AXIS, SIM_CANDIDATES))
             weights = {"content": 1.0}
         else:
             for axis in AXES:
-                per_axis[axis] = dict(await repo.similar_works(base.work_id, axis, 50))
+                per_axis[axis] = dict(await repo.similar_works(base.work_id, axis, SIM_CANDIDATES))
             weights = d.weights
         ranked = combine_scores(per_axis, weights, {base.work_id}, TOP_K)
+        return await _recommend_answer(ranked, f"'{base.title}'와(과) 유사한 작품:")
+
+    async def recommend_by_text(d) -> GraphState:
+        try:
+            if mode == "baseline_a":
+                per_axis = {"content": dict(await repo.works_by_text(d.description, BASELINE_AXIS, SIM_CANDIDATES))}
+                weights = {"content": 1.0}
+            else:
+                per_axis = {a: await text_similarities(repo, d.description, a) for a in TEXT_AXES}
+                weights = {a: w for a, w in d.weights.items() if a in TEXT_AXES}
+        except Exception as e:  # 질의 임베딩 실패
+            return {"error": str(e), "answer": "설명으로 작품을 찾지 못했습니다. 잠시 후 다시 시도해 주세요."}
+        ranked = combine_scores(per_axis, weights, set(), TOP_K)
+        if mode != "baseline_a":
+            # 축별 값이 표준화 점수(z)이므로 표시용 축 점수는 표준정규 누적분포(0~1)로 바꾼다
+            for r in ranked:
+                r["axis_scores"] = {a: 0.5 * (1.0 + math.erf(per_axis[a][r["work_id"]] / math.sqrt(2.0))) for a in r["axis_scores"]}
+        return await _recommend_answer(ranked, f"'{d.description}' 설명과 비슷한 작품:")
+
+    async def _recommend_answer(ranked: list[dict], header: str) -> GraphState:
         if not ranked:
             return {"answer": "유사 작품을 계산할 수 있는 특징 데이터가 없습니다."}
         titles = {w.work_id: w.title for w in await repo.get_works([r["work_id"] for r in ranked])}
@@ -149,10 +183,7 @@ def make_nodes(repo: NovelRepository, model: Optional[str] = None, mode: str = "
             for r in ranked
         ]
         lines = [f"{i}. {w['title']} (종합 {w['score']:.2f})" for i, w in enumerate(items, 1)]
-        return {
-            "works": items,
-            "answer": f"'{base.title}'와(과) 유사한 작품:\n" + "\n".join(lines),
-        }
+        return {"works": items, "answer": header + NL + NL.join(lines)}
 
     async def grounded(state: GraphState) -> GraphState:
         d = state["decision"]

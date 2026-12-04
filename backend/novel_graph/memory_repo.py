@@ -14,7 +14,7 @@ from .repository import (
     WorkAnalysis,
     WorkFilter,
 )
-from .style import StyleNorm
+from .style import style_similarities
 from .vecmath import cosine, cosine_matrix
 
 
@@ -81,9 +81,7 @@ class InMemoryRepository:
         if base_work_id not in self.features:
             return []
         if axis == "style":
-            norm = StyleNorm.fit([f.style_stats for f in self.features.values()])
-            base = norm.apply(self.features[base_work_id].style_stats)
-            scored = [(wid, cosine(base, norm.apply(f.style_stats))) for wid, f in self.features.items()]
+            scored = style_similarities({wid: f.style_stats for wid, f in self.features.items()}, base_work_id)
         else:
             base = self._vector(base_work_id, axis)
             if base is None:
@@ -93,6 +91,18 @@ class InMemoryRepository:
                 v = self._vector(wid, axis)
                 if v is not None:
                     scored.append((wid, cosine(base, v)))
+        scored.sort(key=lambda x: x[1], reverse=True)
+        return scored[:limit]
+
+    async def works_by_text(self, query: str, axis: SimAxis, limit: int) -> list[tuple[str, float]]:
+        if self.embedder is None:
+            raise RuntimeError("embedder가 필요합니다")
+        q = (await self.embedder.embed([query]))[0]
+        scored = []
+        for wid in self.features:
+            v = self._vector(wid, axis)
+            if v is not None:
+                scored.append((wid, cosine(q, v)))
         scored.sort(key=lambda x: x[1], reverse=True)
         return scored[:limit]
 

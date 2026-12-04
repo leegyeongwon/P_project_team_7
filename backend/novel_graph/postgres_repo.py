@@ -22,8 +22,8 @@ from .repository import (
     WorkAnalysis,
     WorkFilter,
 )
-from .style import StyleNorm
-from .vecmath import cosine
+from .style import style_similarities
+
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 _VEC_COLUMN = {"content": "content_vec", "narrative": "narrative_vec", BASELINE_AXIS: "chunk_mean_vec"}
@@ -175,12 +175,7 @@ class PostgresRepository:
                 return cur.fetchall()
 
             rows = await self._run(fn)
-            stats = {wid: s for wid, s in rows}
-            if base_work_id not in stats:
-                return []
-            norm = StyleNorm.fit(list(stats.values()))
-            base = norm.apply(stats[base_work_id])
-            out = [(wid, cosine(base, norm.apply(s))) for wid, s in stats.items()]
+            out = style_similarities({wid: s for wid, s in rows}, base_work_id)
             return sorted(out, key=lambda x: x[1], reverse=True)[:limit]
 
         col = _VEC_COLUMN[axis]

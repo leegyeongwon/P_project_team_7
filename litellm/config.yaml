@@ -5,6 +5,11 @@ model_list:
       model: gemini/gemini-3.5-flash
       api_key: os.environ/GEMINI_API_KEY
 
+  - model_name: gemini-lite
+    litellm_params:
+      model: gemini/gemini-3.5-flash-lite
+      api_key: os.environ/GEMINI_API_KEY
+
   - model_name: claude-haiku
     litellm_params:
       model: anthropic/claude-haiku-5-5
@@ -32,7 +37,8 @@ router_settings:
   timeout: 60
   # 왼쪽 모델이 실패하면 오른쪽 목록을 순서대로 시도
   fallbacks:
-    - gemini-flash: [claude-haiku]
+    - gemini-flash: [gemini-lite, claude-haiku]
+    - gemini-lite: [gemini-flash]
     - claude-haiku: [gemini-flash]
     - claude-sonnet: [gpt, gemini-flash]
     - gpt: [claude-sonnet, gemini-flash]

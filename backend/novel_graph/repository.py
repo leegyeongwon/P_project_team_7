@@ -71,6 +71,10 @@ class NovelRepository(Protocol):
         self, query: str, work_ids: Optional[list[str]], limit: int
     ) -> list[Chunk]: ...
 
+    async def works_by_text(self, query: str, axis: SimAxis, limit: int) -> list[tuple[str, float]]:
+        """질의 문장 임베딩과 작품 벡터(내용/서사/청크 평균)의 코사인 유사도 상위 작품."""
+        ...
+
     async def get_analysis(self, work_id: str) -> Optional[str]: ...
 
 

@@ -21,6 +21,8 @@ from ..embeddings import LiteLLMEmbedder
 from ..graph import build_graph
 from ..postgres_repo import PostgresRepository
 from ..repository import BASELINE_AXIS, AXES
+from ..config import SIM_CANDIDATES
+from ..nodes import text_similarities
 from ..scoring import combine_scores
 from .metrics import citation_scores, ndcg_at_k, percentile
 from .runlog import append_log, build_run_meta
@@ -56,10 +58,10 @@ async def judge_support(claim: str, quote: str, model: Optional[str] = None) -> 
 
 async def rank_works(repo, base: str, mode: str, weights: Optional[dict] = None, k: int = 5) -> list[str]:
     if mode == "baseline_a":
-        per_axis = {"content": dict(await repo.similar_works(base, BASELINE_AXIS, 50))}
+        per_axis = {"content": dict(await repo.similar_works(base, BASELINE_AXIS, SIM_CANDIDATES))}
         weights = {"content": 1.0}
     else:
-        per_axis = {a: dict(await repo.similar_works(base, a, 50)) for a in AXES}
+        per_axis = {a: dict(await repo.similar_works(base, a, SIM_CANDIDATES)) for a in AXES}
         weights = weights or {}
     return [r["work_id"] for r in combine_scores(per_axis, weights, {base}, k)]
 
@@ -117,12 +119,13 @@ async def run_queries(repo, path: str, split: Optional[str], base_only: bool = F
             continue
         else:
             try:
-                sims = dict(await repo.works_by_text(it["query"], ax, 50))
-                ba = dict(await repo.works_by_text(it["query"], BASELINE_AXIS, 50))
+                hybrid = await text_similarities(repo, it["query"], ax)
+                ba = dict(await repo.works_by_text(it["query"], BASELINE_AXIS, SIM_CANDIDATES))
             except Exception as e:  # 임베딩 호출 실패 시 해당 질의는 건너뛴다
                 skipped.append({"id": it["id"], "reason": str(e)[:120]})
                 continue
-            prop = [r["work_id"] for r in combine_scores({ax: sims}, {ax: 1.0}, set(), 5)]
+            # 제안 방식: 분석 서술 벡터(내용/서사)와 원문 청크 평균 벡터를 표준화해 결합 (nodes.text_similarities)
+            prop = [r["work_id"] for r in combine_scores({ax: hybrid}, {ax: 1.0}, set(), 5)]
             base_a = [r["work_id"] for r in combine_scores({"content": ba}, {"content": 1.0}, set(), 5)]
         rows.append({"id": it["id"], "axis": ax, "split": it["split"], "proposed": ndcg_at_k(prop, rel), "baseline_a": ndcg_at_k(base_a, rel)})
     summary = {}

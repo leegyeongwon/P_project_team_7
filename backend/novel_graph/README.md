@@ -30,6 +30,7 @@ curl -s localhost:8000/graph/ask -H "Content-Type: application/json" \
 | 의도 | 예시 질문 |
 |---|---|
 | 다차원 추천 | "Pride and Prejudice와 문체가 비슷한 책 알려줘" |
+| 설명 기반 추천 | "해적과 보물찾기가 나오는 바다 모험 소설 추천해줘" (기준 작품 없이 소재·줄거리 설명으로 내용·서사 축 비교) |
 | 간단 검색 | "평점 높은 소설 5개 보여줘" |
 | 근거 질의 | "Hamlet은 유령의 말이 사실인지 어떻게 확인해?" |
 | 일반 문답 | "Moby-Dick은 누가 썼어?" |
@@ -67,9 +68,11 @@ asyncio.run(main())
 - 분석 LLM 호출이 많으므로 작품 수가 많으면 `MAX_SEGMENTS`(작품당 분석 구간 수, 기본 24)와 `ANALYSIS_CONCURRENCY`로 비용과 속도를 조절하세요.
 
 ## 추천 점수
-`S = Σ w·(s+1)/2` (s는 문체·내용·서사 각 축의 코사인 유사도).
+`S = Φ(Σ w·z)` (z는 문체·내용·서사 각 축의 코사인 유사도를 후보 작품들 안에서 표준화한 값, Φ는 표준정규 누적분포).
+축마다 유사도 분포가 달라(문체 통계는 넓게 퍼지고 임베딩은 좁은 범위에 몰림) 그대로 더하면 한 축이 순위를 좌우하므로, 축별로 표준화한 뒤 더합니다. 종합 점수는 0~1이며 순위는 Σ w·z와 같습니다. 축별 점수(`axis_scores`)는 `(s+1)/2`로 보여 줍니다.
 가중치는 0 이상이고 합이 1이며 기본은 동일 가중치입니다. 값이 없는 축은 빼고 나머지로 다시 정규화하며, 기준 작품 자신은 결과에서 제외합니다.
-문체는 문장 길이 분포·대화 비율·어휘 다양성 등 8개 통계를 작품 전체 평균·표준편차로 표준화한 뒤 코사인 유사도를 구합니다.
+문체 벡터는 두 부분입니다: 문장 길이 분포·대화 비율·어휘 다양성 등 8개 통계와, 최빈 기능어 30개(the, and, of …)의 상대빈도(문체 계량학의 Burrows' Delta 계열 특징). 각 부분을 작품 전체 평균·표준편차로 표준화해 코사인 유사도를 구하고, 두 유사도를 같은 비중으로 평균합니다.
+기준 작품 없이 설명으로 추천하는 경우(평가의 텍스트 질의도 같음)는 질의 임베딩을 작품의 내용·서사 서술 벡터, 원문 청크 평균 벡터와 각각 비교해 표준화한 뒤 결합합니다(`TEXT_CHUNK_WEIGHT`). 설명으로는 문체를 비교할 수 없어 내용·서사 축만 씁니다.
 
 ## 비교용 설정과 평가
 같은 그래프를 설정만 바꿔 비교할 수 있습니다 (`build_graph(repo, model, mode)`).
@@ -107,13 +110,15 @@ docker compose exec backend python -m novel_graph.eval.run qa \
 | `SEGMENT_CHARS` | `14000` | 분석 구간 길이(글자) |
 | `MAX_SEGMENTS` | `24` | 작품당 분석 구간 수 상한 |
 | `ANALYSIS_CONCURRENCY` | `4` | 작품 내 구간 분석 동시 호출 수 |
+| `SIM_CANDIDATES` | `500` | 유사도 계산 때 축마다 가져올 후보 작품 수 (작품 수보다 크게 두어 모든 축에 같은 후보가 들어가게 함) |
+| `TEXT_CHUNK_WEIGHT` | `0.5` | 텍스트 질의에서 원문 청크 평균 벡터의 비중 (나머지는 내용/서사 서술 벡터) |
 | `DATABASE_URL`, `LITELLM_BASE_URL`, `LITELLM_MASTER_KEY` | `.env` | 기존 설정 그대로 사용 |
 
 ## 구조
 - `graph.py`, `nodes.py`, `state.py`: 질의 그래프 (Router → general / recommend / search / grounded / clarify / fail)
 - `analysis.py`: 분석 그래프 (load → embed_chunks → style → analyze_segments → synthesize → persist)
 - `repository.py`: 저장소 인터페이스, `postgres_repo.py`(PostgreSQL+pgvector), `memory_repo.py`(테스트용 메모리 구현), `schema.sql`
-- `scoring.py`, `style.py`, `citations.py`, `vecmath.py`: 점수 결합, 문체 통계, 인용 검증, 벡터 계산
+- `scoring.py`, `style.py`, `citations.py`, `vecmath.py`: 점수 결합(축별 표준화), 문체 통계·기능어 빈도, 인용 검증, 벡터 계산
 - `embeddings.py`, `llm.py`, `config.py`: 임베딩·LLM 호출과 설정
 - `eval/`: 지표(`metrics.py`), 평점 기반 정답(`relevance.py`), 실행 조건 기록(`runlog.py`), 평가 CLI(`run.py`)
 

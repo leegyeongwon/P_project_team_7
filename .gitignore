@@ -1,3 +1,4 @@
 .env
-*/__pycache__/
+**/__pycache__/
 preprocessing_data/
+backend/data/

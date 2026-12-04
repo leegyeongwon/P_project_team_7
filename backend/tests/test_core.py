@@ -1,0 +1,138 @@
+import asyncio
+
+import numpy as np
+
+from novel_graph import nodes
+from novel_graph.analysis import make_segments, merge_characters, SegCharacter
+from novel_graph.citations import quote_in_chunk, verify_claims
+from novel_graph.embeddings import HashingEmbedder
+from novel_graph.eval.metrics import citation_scores, ndcg_at_k, percentile
+from novel_graph.eval.relevance import cooccurrence_relevance
+from novel_graph.graph import build_graph
+from novel_graph.memory_repo import InMemoryRepository, normalize_title
+from novel_graph.repository import Chunk, Features, Work
+from novel_graph.scoring import combine_scores, normalize_weights, to_unit
+from novel_graph.state import RouterDecision
+from novel_graph.style import STYLE_DIM, StyleNorm, compute_style_stats
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def test_to_unit_and_weights():
+    assert to_unit(1) == 1 and to_unit(-1) == 0 and to_unit(0) == 0.5
+    assert normalize_weights({"style": -1, "content": 0}, {"style", "content"}) == {"style": 0.5, "content": 0.5}
+    w = normalize_weights({"style": 1, "content": 1, "narrative": 2}, {"style", "narrative"})
+    assert abs(sum(w.values()) - 1) < 1e-9 and w["narrative"] > w["style"]
+
+
+def test_combine_scores_excludes_and_renormalizes():
+    per = {"style": {"a": 1.0, "b": 0.0}, "content": {"a": 0.5}, "narrative": {}}
+    r = combine_scores(per, {"style": 1, "content": 1}, {"b"}, 5)
+    assert [x["work_id"] for x in r] == ["a"]
+    assert abs(r[0]["score"] - 0.875) < 1e-9
+
+
+def test_citation_verification():
+    c = Chunk("w", "c1", 0, "It is a truth  universally acknowledged,\nthat a single man", 0, 50)
+    assert quote_in_chunk("a truth universally acknowledged", c)
+    assert not quote_in_chunk("short", c)
+    out = verify_claims(
+        [{"claim": "x", "chunk_id": "c1", "quote": "a truth universally acknowledged"}, {"claim": "y", "chunk_id": "c1", "quote": "not in the source text at all"}],
+        {"c1": c},
+    )
+    assert len(out) == 1 and out[0]["start"] == 0
+
+
+def test_style_stats_and_norm():
+    text = '"Hello there," she said. "How are you?" He did not answer! The night was long, dark, and cold.\n\n' * 20
+    s = compute_style_stats(text)
+    assert len(s) == STYLE_DIM and s[3] > 0.1 and s[0] > 0
+    assert compute_style_stats("") == [0.0] * STYLE_DIM
+    n = StyleNorm.fit([s, [x * 2 for x in s]])
+    assert n.apply(s).shape == (STYLE_DIM,)
+
+
+def test_segments_and_merge():
+    chunks = [Chunk("w", f"c{i}", i, "x" * 1000, i * 1000, (i + 1) * 1000) for i in range(30)]
+    segs = make_segments(chunks, seg_chars=5000, max_segments=100)
+    assert len(segs) == 6 and sum(len(s) for s in segs) == 30
+    assert len(make_segments(chunks, seg_chars=1000, max_segments=3)) <= 3
+    merged = merge_characters([[SegCharacter(name="Elizabeth", aliases=["Lizzy"])], [SegCharacter(name="elizabeth"), SegCharacter(name="Lizzy")]])
+    assert {m["name"].lower() for m in merged} == {"elizabeth", "lizzy"}  # 별칭만으로 자동 병합하지 않음
+
+
+def test_metrics_and_relevance():
+    assert ndcg_at_k(["a", "b"], {"a": 2, "b": 1}) == 1.0
+    assert ndcg_at_k(["b", "a"], {"a": 2, "b": 1}) < 1.0
+    assert ndcg_at_k(["x"], {}) == 0.0
+    assert percentile([1, 2, 3, 4], 50) == 2.5
+    assert citation_scores(3, 4, 8) == {"accuracy": 0.75, "coverage": 0.5}
+    ratings = [(f"u{i}", "base", 5) for i in range(30)]
+    ratings += [(f"u{i}", "fan", 5) for i in range(30)] + [(f"x{i}", "fan", 5) for i in range(2)]
+    ratings += [(f"u{i}", "other", 5) for i in range(25)] + [(f"y{i}", "other", 5) for i in range(200)]
+    rel = cooccurrence_relevance(ratings, "base", min_support=20)
+    assert rel["fan"] >= rel["other"]
+
+
+def test_normalize_title():
+    assert normalize_title("Anne of Green Gables (Anne of Green Gables, #1)") == normalize_title("Anne of Green Gables")
+
+
+def _repo():
+    emb = HashingEmbedder()
+    repo = InMemoryRepository(emb)
+    texts = {
+        "1": ("Pride and Prejudice", "marriage wealth manners estate bennet darcy ball letter"),
+        "2": ("Emma", "marriage matchmaking manners estate village ball"),
+        "3": ("Moby Dick", "whale sea ship harpoon captain ocean voyage"),
+    }
+    for wid, (title, body) in texts.items():
+        ch = [Chunk(wid, f"{wid}-0", 0, body, 0, len(body))]
+        repo.add_work(Work(wid, title, avg_rating=4.0, rating_count=100), ch)
+        vec = run(emb.embed([body]))[0]
+        run(repo.save_chunk_embeddings(wid, {f"{wid}-0": vec}))
+        run(repo.save_features(wid, Features([1, 2, 3, 4, 5, 6, 7, 8], vec, vec, vec)))
+    return repo
+
+
+def test_repo_similarity_and_chunk_search():
+    repo = _repo()
+    sims = dict(run(repo.similar_works("1", "content", 5)))
+    assert sims["2"] > sims["3"]
+    assert run(repo.find_work("moby dick")).work_id == "3"
+    assert run(repo.search_chunks("whale harpoon", None, 1))[0].work_id == "3"
+
+
+def test_graph_branches(monkeypatch):
+    repo = _repo()
+    decisions = {}
+
+    async def fake_json(system, user, schema, model=None):
+        if schema is RouterDecision:
+            return decisions[user.split("질문:")[-1].strip()]
+        return nodes.GroundedAnswer(
+            answer="a",
+            claims=[nodes.Claim(claim="c", chunk_id="3-0", quote="whale sea ship harpoon"), nodes.Claim(claim="d", chunk_id="3-0", quote="not present anywhere in text")],
+        )
+
+    async def fake_text(s, u, m=None):
+        return "general"
+
+    monkeypatch.setattr(nodes, "chat_json", fake_json)
+    monkeypatch.setattr(nodes, "chat_text", fake_text)
+    g = build_graph(repo)
+    decisions["rec"] = RouterDecision(intent="recommend", confidence=0.9, base_title="Pride and Prejudice")
+    out = run(g.ainvoke({"query": "rec"}))
+    assert out["works"][0]["work_id"] == "2" and all(w["work_id"] != "1" for w in out["works"])
+    decisions["g"] = RouterDecision(intent="grounded", confidence=0.9, base_title="Moby Dick")
+    out = run(g.ainvoke({"query": "g"}))
+    assert len(out["citations"]) == 1 and out["claims_total"] == 2
+    decisions["low"] = RouterDecision(intent="recommend", confidence=0.1)
+    assert "구체적" in run(g.ainvoke({"query": "low"}))["answer"]
+    out = run(g.ainvoke({"query": "unknown"}))  # Router 실패
+    assert out["error"] and "처리하지 못했습니다" in out["answer"]
+    b = build_graph(repo, mode="baseline_a")
+    out = run(b.ainvoke({"query": "rec"}))
+    assert out["works"][0]["work_id"] == "2"

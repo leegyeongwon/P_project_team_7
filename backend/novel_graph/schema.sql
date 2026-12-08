@@ -53,3 +53,12 @@ SELECT w.work_id, w.title, w.author,
        COUNT(r.rating)::int AS rating_count
 FROM ng_works w LEFT JOIN ng_ratings r ON r.work_id = w.work_id
 GROUP BY w.work_id, w.title, w.author;
+
+-- 추천 이유 설명용: 분위기·문체 설명 글과 분위기 임베딩 (이미 만들어진 DB에도 칸을 추가, 기존 데이터는 그대로)
+ALTER TABLE ng_analysis ADD COLUMN IF NOT EXISTS mood_description TEXT;
+ALTER TABLE ng_analysis ADD COLUMN IF NOT EXISTS style_description TEXT;
+ALTER TABLE ng_features ADD COLUMN IF NOT EXISTS mood_vec vector(1024);
+-- narrative_vec·mood_vec은 아래 영어 핵심어를 임베딩한 값 (dataset/enrich_profiles.py)
+-- content_vec은 이전 내용 글을 임베딩한 값이라 지금의 content_description과 원문이 다름
+ALTER TABLE ng_analysis ADD COLUMN IF NOT EXISTS narrative_keywords TEXT;
+ALTER TABLE ng_analysis ADD COLUMN IF NOT EXISTS mood_keywords TEXT;

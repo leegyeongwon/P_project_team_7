@@ -88,8 +88,9 @@ asyncio.run(main())
 | `fallbacks` | `gemini-flash` | `gemini-flash` | `gemini-lite`, `gemini-flash` | 키 오류·크레딧 소진·한도 초과 시 다음 모델 |
 | `max_tokens` | 512 | 800 | 2000 | 출력 토큰 상한 |
 | `reasoning_effort` | `minimal` | `minimal` | `low` | 추론(thinking) 수준. Gemini 3.5는 `minimal`이면 thinking 토큰을 쓰지 않음 |
-| 기타 | `confidence_threshold` 0.5, `history_turns` 4, `history_chars` 400 | | `chunk_k` 4 | |
+| 기타 | `confidence_threshold` 0.5, `history_turns` 4, `history_chars` 400 | | `chunk_k` 8 | |
 
+- `chunk_k`를 4로 줄이면 근거 질의 입력 토큰이 약 4,500에서 2,400으로 줄지만, 독해 질문 dev 16개에서 답변 적합성이 3.88에서 3.00으로 떨어져 기본값은 8로 둡니다.
 - 분류·짧은 답변은 빠르고 한도가 넉넉한 Gemini lite, 인용 검증이 필요한 근거 질의는 OpenAI mini를 우선 씁니다. OpenAI 키가 없거나 크레딧이 없으면 그 모델은 서버 프로세스 동안 건너뛰고 Gemini로 처리합니다.
 - 모델이 지원하지 않는 인자(`reasoning_effort` 등)는 빼고 다시 호출합니다.
 - 컨테이너가 뜰 때 `prompt-seed`가 없는 프롬프트만 등록합니다. 코드의 기본값을 바꾼 뒤 이미 등록된 프롬프트에 반영하려면 `docker compose exec backend python -m novel_graph.seed_prompts --update`를 실행합니다(바뀐 프롬프트만 새 버전으로 올리고 `production` 라벨을 붙임). Langfuse UI에서 고친 production 버전도 기본값으로 바뀌니 주의하세요.

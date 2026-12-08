@@ -62,7 +62,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
 answer에는 한 문단의 요약을 쓰고, 답변에 담긴 모든 사실 주장을 claims에 빠짐없이 나열하세요.
 각 claims 항목: claim(주장 한 문장), chunk_id(근거 청크), quote(해당 청크에서 그대로 복사한 원문 한 문장, 200자 이내).""",
         "config": {
-            "chunk_k": 4,  # 회수할 원문 청크 수 (작품이 여러 개면 작품별로 나눔, 작품당 최소 2개)
+            "chunk_k": 8,  # 회수할 원문 청크 수 (작품이 여러 개면 작품별로 나눔, 작품당 최소 2개). 4·6은 토큰이 줄지만 답변 적합성이 떨어짐
             "model": "gpt-mini",
             "fallbacks": ["gemini-lite", "gemini-flash"],
             "max_tokens": 2000,

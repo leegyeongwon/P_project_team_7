@@ -36,6 +36,7 @@ class GraphState(TypedDict, total=False):
     query: str
     history: list[dict]
     decision: RouterDecision
+    confidence_threshold: float  # 라우터 프롬프트의 Langfuse config에서 읽은 값
     answer: str
     works: list[dict]
     citations: list[dict]

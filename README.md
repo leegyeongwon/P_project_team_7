@@ -17,6 +17,18 @@ http://localhost:3000 : langfuse 콘솔화면. id는 'admin@example.com', 비번
 실제 서버에 올리거나 서비스 할 때는 각 키값들을 반드시 변경해야합니다. 지금은 테스트라 .env.example에 여러가지 값들을 넣어뒀습니다.
 
 
+## Langfuse 프롬프트 관리를 위한 선행 과정
+작품 적재·분석과 평가 실행 방법, 환경 변수는 모듈 README에 정리되어 있습니다.
+
+    docker compose up
+    docker exec -it novel_fastapi_backend bash
+    cd /app
+
+    ... Langfuse가 켜지기를 기다림 http://localhost:3000 접속가능 해지면...
+
+    python -m novel_graph.seed_prompts
+
+
 ## LangGraph 질의응답·분석 파이프라인 (backend/novel_graph)
 소설의 문체·내용·서사 유사도 추천, 조건 검색, 원문 근거 질의응답을 처리합니다. 자세한 사용법은 [backend/novel_graph/README.md](backend/novel_graph/README.md)를 보세요.
 
@@ -28,5 +40,3 @@ http://localhost:3000 : langfuse 콘솔화면. id는 'admin@example.com', 비번
 curl -s localhost:8000/graph/ask -H "Content-Type: application/json" \
   -d '{"query": "Frankenstein과 비슷한 작품 추천해줘"}'
 ```
-
-작품 적재·분석과 평가 실행 방법, 환경 변수는 모듈 README에 정리되어 있습니다.

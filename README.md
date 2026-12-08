@@ -28,6 +28,10 @@ http://localhost:3000 : langfuse 콘솔화면. id는 'admin@example.com', 비번
 
     python -m novel_graph.seed_prompts
 
+  업데이트: 이제 컨테이너 실행 시 자동으로 실행 됩니다.
+
+  docker compose up --build
+
 
 ## LangGraph 질의응답·분석 파이프라인 (backend/novel_graph)
 소설의 문체·내용·서사 유사도 추천, 조건 검색, 원문 근거 질의응답을 처리합니다. 자세한 사용법은 [backend/novel_graph/README.md](backend/novel_graph/README.md)를 보세요.

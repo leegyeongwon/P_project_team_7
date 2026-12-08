@@ -7,6 +7,10 @@ from pydantic import BaseModel
 from .graph import build_graph
 from .repository import NovelRepository
 
+
+from langfuse.langchain import CallbackHandler
+
+
 router = APIRouter(prefix="/graph", tags=["graph"])
 _graph = None
 
@@ -50,8 +54,11 @@ async def ask(req: AskRequest):
             _graph = await asyncio.to_thread(_default_graph)
         except Exception as e:
             raise HTTPException(status_code=503, detail=f"graph not configured: {e}")
+    # 요청마다 새 핸들러를 만들어 질문 하나 = 트레이스 하나로 기록 (노드별 입력·출력 상태 포함)
+    callbacks = [CallbackHandler()] if CallbackHandler else []
     out = await _graph.ainvoke(
-        {"query": req.query, "history": [h.model_dump() for h in req.history]}
+        {"query": req.query, "history": [h.model_dump() for h in req.history]},
+        config={"callbacks": callbacks, "run_name": "graph-ask"},
     )
     d = out.get("decision")
     return AskResponse(

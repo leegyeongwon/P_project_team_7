@@ -124,6 +124,7 @@ services:
       - "127.0.0.1:3000:3000"
     environment:
       <<: *langfuse-env
+      HOSTNAME: "0.0.0.0"
       NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET}
       LANGFUSE_S3_MEDIA_UPLOAD_INTERNAL_ENDPOINT: http://minio:9000
       # 최초 실행 시 조직/프로젝트/계정/API 키 자동 생성
@@ -137,6 +138,28 @@ services:
       LANGFUSE_INIT_USER_NAME: admin
       LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_USER_PASSWORD}
     depends_on: *langfuse-depends
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/api/public/health || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  # 랭퓨즈에서 프롬프트를 관리하기 위한 서비스. backend서버의 프롬프트와 랭퓨즈의 프롬프트를 초기화(동기화)한다.
+  prompt-seed:
+    build: ./backend
+    container_name: novel_prompt_seed
+    command: ["python", "-m", "novel_graph.seed_prompts"]
+    environment:
+      - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY}
+      - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY}
+      - LANGFUSE_BASE_URL=${LANGFUSE_BASE_URL}
+    volumes:
+      - ./backend:/app
+    depends_on:
+      langfuse-web:
+        condition: service_healthy
+    restart: on-failure   # 실패하면 다시 시도하고, 성공하면 종료된 채로 남음
 
   langfuse-worker:
     image: docker.langfuse.com/langfuse/langfuse-worker:4

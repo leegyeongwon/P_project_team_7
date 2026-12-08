@@ -18,7 +18,7 @@ class RouterDecision(BaseModel):
     )
     search_query: Optional[str] = Field(
         default=None,
-        description="grounded일 때 원문에서 찾을 장면을 영어로 (인물 이름·사건 키워드 포함, 예: Eustacia drowns in the weir)",
+        description="grounded일 때 답이 나오는 원문 장면을 그 소설의 문장처럼 쓴 영어 1~2문장. 질문 번역이 아니라 알고 있는 인물·장소·행동·사물을 넣은 장면 묘사 (예: Crusoe is struck with terror when he sees the print of a man's naked foot on the shore)",
     )
     description: Optional[str] = Field(
         default=None,

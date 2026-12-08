@@ -333,7 +333,9 @@ def make_nodes(repo: NovelRepository, model: Optional[str] = None, mode: str = "
         w = s["work"]
         query = d.search_query or s["query"]
         try:
-            chunks: list[Chunk] = await repo.search_chunks(query, [w["work_id"]] if w else None, k)
+            # hybrid: 원문 장면 질의(search_query)와 원래 질문의 단어로 키워드(BM25) 검색을 함께 한다
+            kw = f"{query} {s['query']}" if p.config.get("hybrid") else None
+            chunks: list[Chunk] = await repo.search_chunks(query, [w["work_id"]] if w else None, k, kw)
         except Exception as e:
             return {"parts": [{"order": s["order"], "work": w, "chunks": [], "analysis": "", "error": str(e)}]}
         analysis = ""

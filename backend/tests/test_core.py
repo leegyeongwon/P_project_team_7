@@ -269,3 +269,13 @@ def test_llm_falls_back_on_quota_and_passes_params(monkeypatch):
     seen.clear()
     run(llm.chat_text("s", "u", "paid", fallbacks=["free"]))
     assert [m for m, _ in seen] == ["free"]
+
+
+def test_bm25_and_rrf():
+    from novel_graph.lexical import bm25_scores, hybrid_ids, rrf
+
+    docs = {"a": "the heath at night", "b": "she fell into the weir and drowned", "c": "night night night heath"}
+    s = bm25_scores("drowned in the weir at night", list(docs.values()))
+    assert s[1] == max(s)  # 드문 단어(weir, drowned)가 많은 청크가 위
+    assert rrf([["x", "y"], ["y", "z"]], 2) == ["y", "x"]
+    assert hybrid_ids(["a", "c"], docs, "weir drowned", 2)[0] in {"a", "b"} and "b" in hybrid_ids(["a", "c"], docs, "weir drowned", 2)

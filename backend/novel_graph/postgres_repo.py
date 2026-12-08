@@ -12,6 +12,7 @@ from psycopg2.pool import ThreadedConnectionPool
 
 from .config import database_url
 from .embeddings import Embedder
+from .lexical import hybrid_ids
 from .memory_repo import normalize_title
 from .repository import (
     BASELINE_AXIS,
@@ -209,10 +210,14 @@ class PostgresRepository:
 
         return await self._run(fn)
 
-    async def search_chunks(self, query: str, work_ids: Optional[list[str]], limit: int) -> list[Chunk]:
+    async def search_chunks(
+        self, query: str, work_ids: Optional[list[str]], limit: int, keyword_query: Optional[str] = None
+    ) -> list[Chunk]:
         if self.embedder is None:
             raise RuntimeError("embedder가 필요합니다")
         q = np.asarray((await self.embedder.embed([query]))[0], dtype=np.float32)
+        hybrid = bool(keyword_query and work_ids)
+        vec_limit = max(limit, 40) if hybrid else limit
 
         def fn(cur):
             sql = "SELECT chunk_id, work_id, seq, text, start_pos, end_pos FROM ng_chunks WHERE embedding IS NOT NULL"
@@ -221,8 +226,16 @@ class PostgresRepository:
                 sql += " AND work_id = ANY(%s)"
                 args.append(work_ids)
             sql += " ORDER BY embedding <=> %s LIMIT %s"
-            cur.execute(sql, args + [q, limit])
-            return [Chunk(work_id=r[1], chunk_id=r[0], seq=r[2], text=r[3], start=r[4], end=r[5]) for r in cur.fetchall()]
+            cur.execute(sql, args + [q, vec_limit])
+            vec = [Chunk(work_id=r[1], chunk_id=r[0], seq=r[2], text=r[3], start=r[4], end=r[5]) for r in cur.fetchall()]
+            if not hybrid:
+                return vec
+            cur.execute(
+                "SELECT chunk_id, work_id, seq, text, start_pos, end_pos FROM ng_chunks WHERE work_id = ANY(%s)", (work_ids,)
+            )
+            every = {r[0]: Chunk(work_id=r[1], chunk_id=r[0], seq=r[2], text=r[3], start=r[4], end=r[5]) for r in cur.fetchall()}
+            ids = hybrid_ids([c.chunk_id for c in vec], {i: c.text for i, c in every.items()}, keyword_query, limit)
+            return [every[i] for i in ids]
 
         return await self._run(fn)
 

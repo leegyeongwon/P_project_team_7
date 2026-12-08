@@ -75,8 +75,10 @@ class NovelRepository(Protocol):
         ...
 
     async def search_chunks(
-        self, query: str, work_ids: Optional[list[str]], limit: int
-    ) -> list[Chunk]: ...
+        self, query: str, work_ids: Optional[list[str]], limit: int, keyword_query: Optional[str] = None
+    ) -> list[Chunk]:
+        """질의 임베딩과 가까운 청크. keyword_query가 있고 작품이 지정되면 그 작품 청크의 BM25 순위와 합친다(lexical.hybrid_ids)."""
+        ...
 
     async def works_by_text(self, query: str, axis: SimAxis, limit: int) -> list[tuple[str, float]]:
         """질의 문장 임베딩과 작품 벡터(내용/서사/청크 평균)의 코사인 유사도 상위 작품."""

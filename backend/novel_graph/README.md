@@ -39,7 +39,7 @@ curl -s localhost:8000/graph/ask -H "Content-Type: application/json" \
 
 질문에 작품이 여러 개 나오면 Router가 모두 `titles`에 담고, 작품마다 노드를 나눠 병렬로 실행한 뒤 합칩니다.
 - 추천: 기준 작품마다 축별 유사도를 구해 평균 내고, 기준 작품들은 모두 결과에서 뺍니다.
-- 근거 질의: 작품마다 따로 청크를 회수합니다(작품 필터로 다른 작품이 섞이지 않음). 전체 청크 수 `chunk_k`를 작품 수로 나누되 작품당 최소 2개입니다. Router가 원문 검색용 영어 질의(`search_query`)를 만들어 영어 원문과 비교합니다.
+- 근거 질의: 작품마다 따로 청크를 회수합니다(작품 필터로 다른 작품이 섞이지 않음). 전체 청크 수 `chunk_k`를 작품 수로 나누되 작품당 최소 2개입니다. Router가 원문 검색용 영어 질의(`search_query`)를 질문의 번역이 아니라 답이 나오는 장면을 그 소설의 문장처럼 쓴 1~2문장으로 만들어 영어 원문과 비교합니다. 같은 작품 안에서 키워드(BM25) 검색 순위도 구해 벡터 검색 순위와 합칩니다(Reciprocal Rank Fusion, `lexical.py`). 인물 이름·장소처럼 드문 단어가 맞는 청크를 놓치지 않기 위해서입니다.
 - 일반 문답: 작품마다 정보를 모아 함께 넘깁니다. 작품 정보에는 서사·내용·분위기·문체 설명 글(`ng_analysis`의 `*_description`)이 들어가므로, "A를 읽었는데 B를 추천한 이유?" 같은 비교 질문은 이 설명에서 닮은 점을 짚어 답합니다.
 - 찾지 못한 제목은 버리지 않고 답변 앞에 알립니다. 응답의 `base_works`(찾은 작품), `missing_titles`(찾지 못한 제목)로도 확인할 수 있습니다.
 
@@ -100,9 +100,17 @@ asyncio.run(main())
 | `fallbacks` | `gemini-flash` | `gemini-flash` | `gemini-lite`, `gemini-flash` | `gemini-flash` | 키 오류·크레딧 소진·한도 초과 시 다음 모델 |
 | `max_tokens` | 512 | 800 | 2000 | 800 | 출력 토큰 상한 |
 | `reasoning_effort` | `minimal` | `minimal` | `low` | `minimal` | 추론(thinking) 수준. Gemini 3.5는 `minimal`이면 thinking 토큰을 쓰지 않음 |
-| 기타 | `confidence_threshold` 0.5, `history_turns` 4, `history_chars` 400 | | `chunk_k` 8 | `top_n` 3 | |
+| 기타 | `confidence_threshold` 0.5, `history_turns` 4, `history_chars` 400 | | `chunk_k` 4, `hybrid` true | `top_n` 3 | |
 
-- `chunk_k`를 4로 줄이면 근거 질의 입력 토큰이 약 4,500에서 2,400으로 줄지만, 독해 질문 dev 16개에서 답변 적합성이 3.88에서 3.00으로 떨어져 기본값은 8로 둡니다.
+- 근거 질의 설정별 결과 (독해 질문 dev 16개, gemini-lite, 두 번 잰 평균. 한 번 잴 때마다 적합성이 0.5~0.7 오르내림):
+
+  | 설정 | 인용 정확도 | 답변 적합성 | 근거 질의 입력 토큰 |
+  |---|---|---|---|
+  | 청크 8, 벡터만 | 83% | 3.50 | 4,420 |
+  | 청크 4, 벡터만 (1회) | 81% | 3.00 | 2,470 |
+  | 청크 4, 벡터+키워드 (기본값) | 82% | 3.56 | 2,480 |
+
+  청크를 4개로 줄여도 키워드 검색을 함께 쓰면 8개일 때와 품질이 비슷하고 입력 토큰은 약 44% 줄어 이를 기본값으로 둡니다. 장면 문장형 `search_query`로 바꾸기 전(청크 8, 벡터만)은 인용 정확도 72.7%였습니다.
 - 분류·짧은 답변은 빠르고 한도가 넉넉한 Gemini lite, 인용 검증이 필요한 근거 질의는 OpenAI mini를 우선 씁니다. OpenAI 키가 없거나 크레딧이 없으면 그 모델은 서버 프로세스 동안 건너뛰고 Gemini로 처리합니다.
 - 모델이 지원하지 않는 인자(`reasoning_effort` 등)는 빼고 다시 호출합니다.
 - 컨테이너가 뜰 때 `prompt-seed`가 없는 프롬프트만 등록합니다. 코드의 기본값을 바꾼 뒤 이미 등록된 프롬프트에 반영하려면 `docker compose exec backend python -m novel_graph.seed_prompts --update`를 실행합니다(바뀐 프롬프트만 새 버전으로 올리고 `production` 라벨을 붙임). Langfuse UI에서 고친 production 버전도 기본값으로 바뀌니 주의하세요.

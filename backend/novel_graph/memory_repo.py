@@ -132,6 +132,13 @@ class InMemoryRepository:
         chars = ", ".join(c.get("name", "") for c in a.characters[:8])
         return f"{a.summary}\n주요 인물: {chars}" if chars else a.summary
 
+    async def get_profile(self, work_id: str) -> dict[str, str]:
+        a = self.analyses.get(work_id)
+        if a is None:
+            return {}
+        texts = {"narrative": a.narrative_description, "content": a.content_description}
+        return {k: v for k, v in texts.items() if v}
+
     # --- AnalysisStore ---
     async def list_work_ids(self) -> list[str]:
         return list(self.works)

@@ -7,6 +7,13 @@ AXES: tuple[Axis, ...] = ("style", "content", "narrative")
 # 비교 실험용: 청크 임베딩 평균 벡터
 BASELINE_AXIS = "chunk_mean"
 SimAxis = Literal["style", "content", "narrative", "chunk_mean"]
+# 추천 이유 설명에 쓰는 작품 설명 글: 키 -> ng_analysis 칸
+PROFILE_FIELDS = {
+    "narrative": "narrative_description",
+    "content": "content_description",
+    "mood": "mood_description",
+    "style": "style_description",
+}
 
 
 @dataclass
@@ -76,6 +83,10 @@ class NovelRepository(Protocol):
         ...
 
     async def get_analysis(self, work_id: str) -> Optional[str]: ...
+
+    async def get_profile(self, work_id: str) -> dict[str, str]:
+        """작품 설명 글 {PROFILE_FIELDS 키: 글}. 비어 있는 항목은 뺀다."""
+        ...
 
 
 class AnalysisStore(Protocol):

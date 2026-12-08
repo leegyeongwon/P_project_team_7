@@ -15,6 +15,7 @@ log = logging.getLogger(__name__)
 ROUTER = "novel/router"
 GENERAL = "novel/general"
 GROUNDED = "novel/grounded"
+EXPLAIN = "novel/explain"
 
 # 불러올 라벨. 개발 중에는 PROMPT_LABEL=staging 으로 바꿔 새 버전을 시험할 수 있다.
 PROMPT_LABEL = os.environ.get("PROMPT_LABEL", "production")
@@ -47,7 +48,9 @@ DEFAULTS: dict[str, dict[str, Any]] = {
         "prompt": (
             "당신은 소설 도서 안내자입니다. 제공된 작품 정보 범위에서만 한국어로 간결하게 답하고, "
             "모르는 것은 모른다고 하세요.\n"
-            "\"제공된 데이터에 따르면\"와 같은 언급은 피하고 답을 생성하세요."
+            "\"제공된 데이터에 따르면\"와 같은 언급은 피하고 답을 생성하세요.\n"
+            "두 작품 이상을 비교하거나 추천 이유를 물으면 각 작품의 설명(서사·내용·분위기·문체)에서 "
+            "실제로 닮은 점을 측면별로 짚고, 뚜렷하게 다른 점이 있으면 짧게 덧붙이세요."
         ),
         "config": {
             "model": "gemini-lite",
@@ -67,6 +70,19 @@ answer에는 한 문단의 요약을 쓰고, 답변에 담긴 모든 사실 주�
             "fallbacks": ["gemini-lite", "gemini-flash"],
             "max_tokens": 2000,
             "reasoning_effort": "low",
+        },
+    },
+    EXPLAIN: {
+        "prompt": """당신은 소설 추천 서비스의 안내자입니다. 기준과 추천 작품들의 설명(서사·내용·분위기·문체)과 측면별 유사도 순위를 보고, 추천 작품마다 기준과 무엇이 비슷한지 한국어 1~2문장으로 쓰세요.
+- 설명에서 확인되는 공통점만 쓰고, 순위가 높은 측면을 중심으로 쓰세요. 질문이 특정 측면(문체, 분위기 등)을 강조하면 그 측면부터 쓰세요.
+- 순위나 점수 숫자는 다시 쓰지 말고, "두 작품 모두"처럼 구체적인 공통점을 드러내세요.
+- 출력: {"items": [{"work_id": "추천 작품 work_id", "reason": "이유"}]}""",
+        "config": {
+            "top_n": 3,  # 이유를 붙일 추천 작품 수 (0이면 이유 없이 목록만)
+            "model": "gemini-lite",
+            "fallbacks": ["gemini-flash"],
+            "max_tokens": 800,
+            "reasoning_effort": "minimal",
         },
     },
 }

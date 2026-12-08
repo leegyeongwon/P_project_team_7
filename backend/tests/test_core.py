@@ -10,7 +10,7 @@ from novel_graph.eval.metrics import citation_scores, ndcg_at_k, percentile
 from novel_graph.eval.relevance import cooccurrence_relevance
 from novel_graph.graph import build_graph
 from novel_graph.memory_repo import InMemoryRepository, normalize_title
-from novel_graph.repository import Chunk, Features, Work
+from novel_graph.repository import Chunk, Features, Work, WorkAnalysis
 from novel_graph.scoring import blend_z, combine_scores, normalize_weights, to_unit
 from novel_graph.state import RouterDecision
 from novel_graph.style import (
@@ -139,6 +139,7 @@ def _repo():
         vec = run(emb.embed([body]))[0]
         run(repo.save_chunk_embeddings(wid, {f"{wid}-0": vec}))
         run(repo.save_features(wid, Features([1, 2, 3, 4, 5, 6, 7, 8], vec, vec, vec)))
+        run(repo.save_analysis(wid, WorkAnalysis(f"{title} summary", f"{title} content", f"{title} narrative")))
     return repo
 
 
@@ -158,6 +159,10 @@ def test_graph_branches(monkeypatch):
     async def fake_json(system, user, schema, model=None, **kw):
         if schema is RouterDecision:
             return decisions[user.split("질문:")[-1].strip()]
+        if schema is nodes.Explanations:
+            explain_inputs.append(user)
+            ids = [line.split("work_id=")[1].split(" ")[0] for line in user.splitlines() if line.startswith("<work_id=")]
+            return nodes.Explanations(items=[nodes.Reason(work_id=i, reason=f"reason-{i}") for i in ids] + [nodes.Reason(work_id="zzz", reason="x")])
         return nodes.GroundedAnswer(
             answer="a",
             claims=[nodes.Claim(claim="c", chunk_id="3-0", quote="whale sea ship harpoon"), nodes.Claim(claim="d", chunk_id="3-0", quote="not present anywhere in text")],
@@ -168,6 +173,7 @@ def test_graph_branches(monkeypatch):
         return "general"
 
     texts = []
+    explain_inputs = []
 
     monkeypatch.setattr(nodes, "chat_json", fake_json)
     monkeypatch.setattr(nodes, "chat_text", fake_text)
@@ -175,6 +181,10 @@ def test_graph_branches(monkeypatch):
     decisions["rec"] = RouterDecision(intent="recommend", confidence=0.9, base_title="Pride and Prejudice")
     out = run(g.ainvoke({"query": "rec"}))
     assert out["works"][0]["work_id"] == "2" and all(w["work_id"] != "1" for w in out["works"])
+    # 추천 이유: 기준·추천 작품의 설명 글을 넣고, 목록에 없는 work_id의 이유는 버린다
+    assert "Pride and Prejudice narrative" in explain_inputs[-1] and "Emma content" in explain_inputs[-1]
+    assert out["works"][0]["reason"] == "reason-2" and "reason-2" in out["answer"] and "zzz" not in out["answer"]
+    assert out["works"][0]["axis_ranks"] and "위" in out["answer"]
     decisions["txt"] = RouterDecision(intent="recommend", confidence=0.9, description="whale hunting voyage on the ocean")
     out = run(g.ainvoke({"query": "txt"}))
     assert out["works"][0]["work_id"] == "3"
@@ -190,8 +200,10 @@ def test_graph_branches(monkeypatch):
     out = run(g.ainvoke({"query": "unknown"}))  # Router 실패
     assert out["error"] and "처리하지 못했습니다" in out["answer"]
     b = build_graph(repo, mode="baseline_a")
+    n_explain = len(explain_inputs)
     out = run(b.ainvoke({"query": "rec"}))
     assert out["works"][0]["work_id"] == "2"
+    assert len(explain_inputs) == n_explain  # 비교 실험 모드에서는 이유를 만들지 않음
     out = run(b.ainvoke({"query": "txt"}))
     assert out["works"][0]["work_id"] == "3"
 
@@ -209,6 +221,7 @@ def test_graph_branches(monkeypatch):
     texts.clear()
     run(g.ainvoke({"query": "gen2"}))
     assert '"Emma"' in texts[0] and '"Moby Dick"' in texts[0]
+    assert "Moby Dick narrative" in texts[0]  # 비교 질문에 작품 설명 글을 넣는다
     # 찾지 못한 제목은 조용히 버리지 않고 알린다
     decisions["miss"] = RouterDecision(intent="recommend", confidence=0.9, titles=["Emma", "No Such Book"])
     out = run(g.ainvoke({"query": "miss"}))
@@ -223,6 +236,11 @@ def test_router_decision_titles_compat():
     d = RouterDecision.model_validate({"intent": "general", "confidence": 0.9, "titles": "Emma", "search_query": None})
     assert d.titles == ["Emma"] and d.search_query is None
     assert RouterDecision(intent="search", confidence=0.5).base_title is None
+
+
+def test_axis_ranks():
+    ranks, total = nodes.axis_ranks({"content": {"a": 0.9, "b": 0.5, "base": 1.0}, "style": {"a": 0.1, "b": 0.7}}, {"base"})
+    assert total == 2 and ranks["content"] == {"a": 1, "b": 2} and ranks["style"] == {"b": 1, "a": 2}
 
 
 def test_chunks_per_work():

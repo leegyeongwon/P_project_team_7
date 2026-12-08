@@ -1,3 +1,4 @@
+import asyncio
 import json
 import math
 from typing import Any, Optional, Union
@@ -7,7 +8,7 @@ from pydantic import BaseModel
 
 from .citations import verify_claims
 from .llm import chat_json, chat_text
-from .prompts import GENERAL, GROUNDED, LLM_PARAM_KEYS, ROUTER, LoadedPrompt, load
+from .prompts import EXPLAIN, GENERAL, GROUNDED, LLM_PARAM_KEYS, ROUTER, LoadedPrompt, load
 from .repository import AXES, BASELINE_AXIS, Chunk, NovelRepository, WorkFilter
 from .config import SIM_CANDIDATES, TEXT_CHUNK_WEIGHT
 from .scoring import blend_z, combine_scores
@@ -21,6 +22,24 @@ UNVERIFIABLE = "제공된 원문에서 근거를 확인할 수 없습니다."
 
 
 TEXT_AXES = ("content", "narrative")  # 문장 설명으로는 문체를 비교할 수 없음
+# 작품 설명 글·유사도 축의 한국어 이름
+LABELS = {"narrative": "서사", "content": "내용", "mood": "분위기", "style": "문체"}
+
+
+def axis_ranks(per_axis: dict[str, dict[str, float]], exclude: set[str]) -> tuple[dict[str, dict[str, int]], int]:
+    """축마다 후보 작품의 유사도 순위(1부터)와 후보 수. 종합 점수(0~1)는 상위권이 모두 0.9대로 몰려 차이가 안 보이므로
+    표시와 설명에는 축별 순위를 쓴다."""
+    ranks: dict[str, dict[str, int]] = {}
+    total = 0
+    for axis, sims in per_axis.items():
+        order = sorted((w for w in sims if w not in exclude), key=lambda w: sims[w], reverse=True)
+        ranks[axis] = {w: i for i, w in enumerate(order, 1)}
+        total = max(total, len(order))
+    return ranks, total
+
+
+def profile_text(profile: dict[str, str]) -> str:
+    return NL.join(f"{LABELS[k]}: {v}" for k, v in profile.items())
 
 
 async def text_similarities(repo: NovelRepository, text: str, axis: str) -> dict[str, float]:
@@ -50,6 +69,15 @@ class Claim(BaseModel):
 class GroundedAnswer(BaseModel):
     answer: str
     claims: list[Claim] = []
+
+
+class Reason(BaseModel):
+    work_id: str
+    reason: str
+
+
+class Explanations(BaseModel):
+    items: list[Reason] = []
 
 
 def make_nodes(repo: NovelRepository, model: Optional[str] = None, mode: str = "proposed"):
@@ -151,6 +179,9 @@ def make_nodes(repo: NovelRepository, model: Optional[str] = None, mode: str = "
         w = s["work"]
         info = {k: w[k] for k in ("title", "author", "avg_rating", "rating_count")}
         info["analysis"] = await repo.get_analysis(w["work_id"])
+        profile = await repo.get_profile(w["work_id"])
+        if profile:  # 비교·추천 이유 질문에 쓰는 서사·내용·분위기·문체 설명
+            info["설명"] = {LABELS[k]: v for k, v in profile.items()}
         return {"parts": [{"order": s["order"], "info": info}]}
 
     async def general_answer(state: GraphState) -> GraphState:
@@ -201,7 +232,8 @@ def make_nodes(repo: NovelRepository, model: Optional[str] = None, mode: str = "
             per_axis = {"content": dict(await repo.similar_works(wid, BASELINE_AXIS, SIM_CANDIDATES))}
         else:
             per_axis = {a: dict(await repo.similar_works(wid, a, SIM_CANDIDATES)) for a in AXES}
-        return {"parts": [{"order": s["order"], "work": s["work"], "per_axis": per_axis}]}
+        profile = await repo.get_profile(wid) if mode == "proposed" else {}
+        return {"parts": [{"order": s["order"], "work": s["work"], "per_axis": per_axis, "profile": profile}]}
 
     async def recommend_merge(state: GraphState) -> GraphState:
         """기준 작품이 여러 개면 축마다 유사도를 평균 내고, 기준 작품들은 결과에서 뺀다."""
@@ -216,7 +248,8 @@ def make_nodes(repo: NovelRepository, model: Optional[str] = None, mode: str = "
         exclude = {p["work"]["work_id"] for p in parts}
         ranked = combine_scores(per_axis, weights, exclude, TOP_K)
         header = f"{_quote_titles([p['work']['title'] for p in parts])}와(과) 유사한 작품:"
-        out = await _recommend_answer(ranked, header)
+        basis = NL.join(f"<{p['work']['title']}>{NL}{profile_text(p['profile'])}" for p in parts if p.get("profile"))
+        out = await _recommend_answer(ranked, header, per_axis, exclude, basis and f"[기준 작품]{NL}{basis}", state["query"])
         out["answer"] = _missing_note(state) + out["answer"]
         return out
 
@@ -236,25 +269,60 @@ def make_nodes(repo: NovelRepository, model: Optional[str] = None, mode: str = "
             # 축별 값이 표준화 점수(z)이므로 표시용 축 점수는 표준정규 누적분포(0~1)로 바꾼다
             for r in ranked:
                 r["axis_scores"] = {a: 0.5 * (1.0 + math.erf(per_axis[a][r["work_id"]] / math.sqrt(2.0))) for a in r["axis_scores"]}
-        out = await _recommend_answer(ranked, f"'{d.description}' 설명과 비슷한 작품:")
+        out = await _recommend_answer(ranked, f"'{d.description}' 설명과 비슷한 작품:", per_axis, set(),
+                                      f"[사용자가 원하는 작품]{NL}{d.description}", state["query"])
         out["answer"] = _missing_note(state) + out["answer"]
         return out
 
-    async def _recommend_answer(ranked: list[dict], header: str) -> GraphState:
+    async def _recommend_answer(
+        ranked: list[dict], header: str, per_axis: dict[str, dict[str, float]], exclude: set[str], basis: str, query: str
+    ) -> GraphState:
         if not ranked:
             return {"answer": "유사 작품을 계산할 수 있는 특징 데이터가 없습니다."}
         titles = {w.work_id: w.title for w in await repo.get_works([r["work_id"] for r in ranked])}
+        ranks, total = axis_ranks(per_axis, exclude)
         items = [
             {
                 "work_id": r["work_id"],
                 "title": titles.get(r["work_id"], r["work_id"]),
                 "score": r["score"],
                 "axis_scores": r["axis_scores"],
+                "axis_ranks": {a: ranks[a][r["work_id"]] for a in r["axis_scores"] if r["work_id"] in ranks.get(a, {})},
             }
             for r in ranked
         ]
-        lines = [f"{i}. {w['title']} (종합 {w['score']:.2f})" for i, w in enumerate(items, 1)]
+        reasons = await _explain(items, total, basis, query)
+        lines = []
+        for i, w in enumerate(items, 1):
+            rank_txt = " · ".join(f"{LABELS[a]} {n}위" for a, n in w["axis_ranks"].items())
+            lines.append(f"{i}. {w['title']}" + (f" — {rank_txt}" if rank_txt else ""))
+            if reasons.get(w["work_id"]):
+                w["reason"] = reasons[w["work_id"]]
+                lines.append(f"   {w['reason']}")
+        if total:
+            lines.append(f"(측면별 순위: 후보 {total}편 중 기준과 닮은 순서)")
         return {"works": items, "answer": header + NL + NL.join(lines)}
+
+    async def _explain(items: list[dict], total: int, basis: str, query: str) -> dict[str, str]:
+        """상위 추천 작품마다 기준과 닮은 점을 설명 글(서사·내용·분위기·문체)로 한두 문장 쓴다. 실패하면 이유 없이 목록만."""
+        if mode != "proposed" or not basis:
+            return {}
+        p = await load(EXPLAIN)
+        top = items[: int(p.config.get("top_n", 3))]
+        if not top:
+            return {}
+        profiles = await asyncio.gather(*(repo.get_profile(w["work_id"]) for w in top))
+        blocks = []
+        for w, prof in zip(top, profiles):
+            rank_txt = ", ".join(f"{LABELS[a]} {n}위" for a, n in w["axis_ranks"].items())
+            blocks.append(f"<work_id={w['work_id']} {w['title']}> 측면별 유사도 순위(후보 {total}편): {rank_txt}{NL}{profile_text(prof) or '설명 없음'}")
+        user = f"{basis}{NL}{NL}[추천 작품]{NL}{(NL + NL).join(blocks)}{NL}{NL}질문: {query}"
+        try:
+            res = await chat_json(p.text, user, Explanations, **llm_args(p))
+        except Exception:
+            return {}
+        ids = {w["work_id"] for w in top}
+        return {r.work_id: r.reason.strip() for r in res.items if r.work_id in ids and r.reason.strip()}
 
     # --- 근거 질의 ---
     async def retrieve(s: dict) -> GraphState:

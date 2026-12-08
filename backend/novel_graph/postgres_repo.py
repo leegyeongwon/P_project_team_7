@@ -15,6 +15,7 @@ from .embeddings import Embedder
 from .memory_repo import normalize_title
 from .repository import (
     BASELINE_AXIS,
+    PROFILE_FIELDS,
     Chunk,
     Features,
     SimAxis,
@@ -48,6 +49,7 @@ class PostgresRepository:
     def __init__(self, embedder: Optional[Embedder] = None, dsn: Optional[str] = None, maxconn: int = 8):
         self.embedder = embedder
         self.pool = ThreadedConnectionPool(1, maxconn, dsn or database_url())
+        self._profile_cols: Optional[dict[str, str]] = None  # get_profile이 읽을 수 있는 칸 (처음 호출 때 확인)
 
     def close(self) -> None:
         self.pool.closeall()
@@ -234,6 +236,25 @@ class PostgresRepository:
             return None
         names = ", ".join(c.get("name", "") for c in (row[1] or [])[:8])
         return f"{row[0]}\n주요 인물: {names}" if names else row[0]
+
+    async def get_profile(self, work_id: str) -> dict[str, str]:
+        # 분위기·문체 설명 칸이 아직 없는 DB에서는 있는 칸만 읽는다
+        def fn(cur):
+            if self._profile_cols is None:
+                cur.execute(
+                    "SELECT column_name FROM information_schema.columns WHERE table_name='ng_analysis' AND column_name = ANY(%s)",
+                    (list(PROFILE_FIELDS.values()),),
+                )
+                have = {r[0] for r in cur.fetchall()}
+                self._profile_cols = {k: c for k, c in PROFILE_FIELDS.items() if c in have}
+            cols = self._profile_cols
+            if not cols:
+                return {}
+            cur.execute(f"SELECT {', '.join(cols.values())} FROM ng_analysis WHERE work_id=%s", (work_id,))
+            row = cur.fetchone()
+            return {k: v for k, v in zip(cols, row) if v} if row else {}
+
+        return await self._run(fn)
 
     # --- AnalysisStore ---
     async def list_work_ids(self) -> list[str]:

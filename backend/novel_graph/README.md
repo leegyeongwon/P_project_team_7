@@ -40,7 +40,7 @@ curl -s localhost:8000/graph/ask -H "Content-Type: application/json" \
 질문에 작품이 여러 개 나오면 Router가 모두 `titles`에 담고, 작품마다 노드를 나눠 병렬로 실행한 뒤 합칩니다.
 - 추천: 기준 작품마다 축별 유사도를 구해 평균 내고, 기준 작품들은 모두 결과에서 뺍니다.
 - 근거 질의: 작품마다 따로 청크를 회수합니다(작품 필터로 다른 작품이 섞이지 않음). 전체 청크 수 `chunk_k`를 작품 수로 나누되 작품당 최소 2개입니다. Router가 원문 검색용 영어 질의(`search_query`)를 만들어 영어 원문과 비교합니다.
-- 일반 문답: 작품마다 정보를 모아 함께 넘깁니다.
+- 일반 문답: 작품마다 정보를 모아 함께 넘깁니다. 작품 정보에는 서사·내용·분위기·문체 설명 글(`ng_analysis`의 `*_description`)이 들어가므로, "A를 읽었는데 B를 추천한 이유?" 같은 비교 질문은 이 설명에서 닮은 점을 짚어 답합니다.
 - 찾지 못한 제목은 버리지 않고 답변 앞에 알립니다. 응답의 `base_works`(찾은 작품), `missing_titles`(찾지 못한 제목)로도 확인할 수 있습니다.
 
 ## 작품 적재와 분석
@@ -79,16 +79,28 @@ asyncio.run(main())
 문체 벡터는 두 부분입니다: 문장 길이 분포·대화 비율·어휘 다양성 등 8개 통계와, 최빈 기능어 30개(the, and, of …)의 상대빈도(문체 계량학의 Burrows' Delta 계열 특징). 각 부분을 작품 전체 평균·표준편차로 표준화해 코사인 유사도를 구하고, 두 유사도를 같은 비중으로 평균합니다.
 기준 작품 없이 설명으로 추천하는 경우(평가의 텍스트 질의도 같음)는 질의 임베딩을 작품의 내용·서사 서술 벡터, 원문 청크 평균 벡터와 각각 비교해 표준화한 뒤 결합합니다(`TEXT_CHUNK_WEIGHT`). 설명으로는 문체를 비교할 수 없어 내용·서사 축만 씁니다.
 
-## 노드별 모델과 프롬프트 설정 (Langfuse)
-프롬프트 본문과 노드별 설정은 Langfuse 프롬프트(`novel/router`, `novel/general`, `novel/grounded`)의 config로 관리합니다. Langfuse에 없거나 접속할 수 없으면 `prompts.py`의 기본값을 씁니다.
+## 추천 이유
+추천 목록에는 종합 점수 대신 측면별 순위(후보 작품 중 기준과 닮은 순서)를 보여 줍니다. 종합 점수는 상위권이 모두 0.9대로 몰려 차이가 드러나지 않기 때문입니다(응답의 `works`에는 `score`, `axis_scores`와 함께 `axis_ranks`로 들어 있음).
+상위 `top_n`편(기본 3)에는 기준 작품과 추천 작품의 설명 글(서사·내용·분위기·문체)과 측면별 순위를 LLM(`novel/explain`)에 넘겨 "무엇이 비슷한지" 한두 문장을 붙입니다(`works[].reason`). 원문 대신 설명 글만 넣으므로 호출 한 번에 입력 약 2,000토큰입니다. 설명 글이 없는 DB이거나 호출이 실패하면 이유 없이 목록만 보여 주고, Baseline 모드에서는 이유를 만들지 않습니다.
 
-| config 항목 | router | general | grounded | 설명 |
-|---|---|---|---|---|
-| `model` | `gemini-lite` | `gemini-lite` | `gpt-mini` | 질문 종류(노드)마다 쓸 LiteLLM 모델 |
-| `fallbacks` | `gemini-flash` | `gemini-flash` | `gemini-lite`, `gemini-flash` | 키 오류·크레딧 소진·한도 초과 시 다음 모델 |
-| `max_tokens` | 512 | 800 | 2000 | 출력 토큰 상한 |
-| `reasoning_effort` | `minimal` | `minimal` | `low` | 추론(thinking) 수준. Gemini 3.5는 `minimal`이면 thinking 토큰을 쓰지 않음 |
-| 기타 | `confidence_threshold` 0.5, `history_turns` 4, `history_chars` 400 | | `chunk_k` 8 | |
+```
+'Moby-Dick or, The Whale'와(과) 유사한 작품:
+1. Captains Courageous — 문체 34위 · 내용 90위 · 서사 1위
+   두 작품 모두 거대한 바다와 어선이라는 공간을 배경으로 선원들과 함께 항해하며 자연의 위협과 죽음의 공포를 마주하는 여정을 다룹니다.
+...
+(측면별 순위: 후보 159편 중 기준과 닮은 순서)
+```
+
+## 노드별 모델과 프롬프트 설정 (Langfuse)
+프롬프트 본문과 노드별 설정은 Langfuse 프롬프트(`novel/router`, `novel/general`, `novel/grounded`, `novel/explain`)의 config로 관리합니다. Langfuse에 없거나 접속할 수 없으면 `prompts.py`의 기본값을 씁니다.
+
+| config 항목 | router | general | grounded | explain | 설명 |
+|---|---|---|---|---|---|
+| `model` | `gemini-lite` | `gemini-lite` | `gpt-mini` | `gemini-lite` | 질문 종류(노드)마다 쓸 LiteLLM 모델 |
+| `fallbacks` | `gemini-flash` | `gemini-flash` | `gemini-lite`, `gemini-flash` | `gemini-flash` | 키 오류·크레딧 소진·한도 초과 시 다음 모델 |
+| `max_tokens` | 512 | 800 | 2000 | 800 | 출력 토큰 상한 |
+| `reasoning_effort` | `minimal` | `minimal` | `low` | `minimal` | 추론(thinking) 수준. Gemini 3.5는 `minimal`이면 thinking 토큰을 쓰지 않음 |
+| 기타 | `confidence_threshold` 0.5, `history_turns` 4, `history_chars` 400 | | `chunk_k` 8 | `top_n` 3 | |
 
 - `chunk_k`를 4로 줄이면 근거 질의 입력 토큰이 약 4,500에서 2,400으로 줄지만, 독해 질문 dev 16개에서 답변 적합성이 3.88에서 3.00으로 떨어져 기본값은 8로 둡니다.
 - 분류·짧은 답변은 빠르고 한도가 넉넉한 Gemini lite, 인용 검증이 필요한 근거 질의는 OpenAI mini를 우선 씁니다. OpenAI 키가 없거나 크레딧이 없으면 그 모델은 서버 프로세스 동안 건너뛰고 Gemini로 처리합니다.
@@ -137,7 +149,7 @@ docker compose exec backend python -m novel_graph.eval.run qa \
 | `DATABASE_URL`, `LITELLM_BASE_URL`, `LITELLM_MASTER_KEY` | `.env` | 기존 설정 그대로 사용 |
 
 ## 구조
-- `graph.py`, `nodes.py`, `state.py`: 질의 그래프 (route → search / clarify / fail / resolve → 작품별 work_info·work_sims·retrieve → general_answer / recommend_merge / grounded_answer, 설명 추천은 recommend_text)
+- `graph.py`, `nodes.py`, `state.py`: 질의 그래프 (route → search / clarify / fail / resolve → 작품별 work_info·work_sims·retrieve → general_answer / recommend_merge / grounded_answer, 설명 추천은 recommend_text. 추천 이유는 recommend_merge·recommend_text 안에서 explain 프롬프트로 생성)
 - `prompts.py`, `seed_prompts.py`: Langfuse 프롬프트·노드별 설정 불러오기와 기본값 등록
 - `analysis.py`: 분석 그래프 (load → embed_chunks → style → analyze_segments → synthesize → persist)
 - `repository.py`: 저장소 인터페이스, `postgres_repo.py`(PostgreSQL+pgvector), `memory_repo.py`(테스트용 메모리 구현), `schema.sql`

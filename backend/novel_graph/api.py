@@ -44,6 +44,8 @@ class AskResponse(BaseModel):
     intent: Optional[str] = None
     works: list[dict] = []
     citations: list[dict] = []
+    base_works: list[dict] = []  # 질문에 나온 작품 중 찾은 작품 (work_id, title 등)
+    missing_titles: list[str] = []  # 질문에 나왔지만 찾지 못한 제목
 
 
 @router.post("/ask", response_model=AskResponse)
@@ -66,4 +68,6 @@ async def ask(req: AskRequest):
         intent=d.intent if d else None,
         works=out.get("works", []),
         citations=out.get("citations", []),
+        base_works=out.get("resolved", []),
+        missing_titles=out.get("missing", []),
     )

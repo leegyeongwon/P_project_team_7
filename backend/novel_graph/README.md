@@ -9,13 +9,11 @@ FastAPI에 `POST /graph/ask`로 연결되어 있고, LLM과 임베딩은 LiteLLM
    - `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`는 가지고 있을 때만 넣으면 됩니다.
    - 특정 모델을 우선 쓰고 싶으면 `docker-compose.yml`의 backend `environment`에 `LLM_MODEL`, `EMBED_MODEL`, `LLM_FALLBACKS`, `EMBED_FALLBACKS`를 지정합니다. 값은 `litellm/config.yaml`의 `model_name`입니다.
 2. `.env`를 바꿨다면 컨테이너를 다시 만듭니다: `docker compose up -d --force-recreate litellm backend`
-3. 모델 설정은 `litellm/config.yaml`에 들어 있습니다 (채팅: `gemini-flash`, `gpt`, `claude-haiku`, `claude-sonnet` / 임베딩: `bge-m3`, OpenRouter 경유라 `.env`에 `OPENROUTER_API_KEY` 필요). 벡터 차원은 bge-m3에 맞춰 1024로 고정되어 있습니다(`EMBED_DIM`). 호출 방식은 루트의 `Embedding_test.py`와 같습니다. 같은 DB 안에서는 한 가지 임베딩 모델로 만든 벡터만 쓰세요. 모델을 바꿨다면 작품을 다시 분석해야 합니다.
+3. 모델 설정은 `litellm/config.yaml`에 들어 있습니다 (채팅: `gemini-flash`, `gemini-lite`, `gpt`, `gpt-mini`, `claude-haiku`, `claude-sonnet` / 임베딩: `bge-m3`, OpenRouter 경유라 `.env`에 `OPENROUTER_API_KEY` 필요). 벡터 차원은 bge-m3에 맞춰 1024로 고정되어 있습니다(`EMBED_DIM`). 호출 방식은 루트의 `Embedding_test.py`와 같습니다. 같은 DB 안에서는 한 가지 임베딩 모델로 만든 벡터만 쓰세요. 모델을 바꿨다면 작품을 다시 분석해야 합니다.
 4. `docker compose up -d --build backend` 로 백엔드를 실행합니다 (의존성이 늘었으므로 build가 필요합니다).
 5. http://localhost:8000/docs 에서 `POST /graph/ask`를 테스트합니다.
 
 DB 테이블(`ng_works`, `ng_chunks`, `ng_analysis`, `ng_features`, `ng_ratings`)은 `schema.sql` 하나로 정의합니다. DB 컨테이너를 처음 만들 때 `db/init.sql`과 함께 자동 실행되고, 백엔드 첫 호출 때도 한 번 더 확인합니다(`IF NOT EXISTS`). 데이터 적재는 `backend/dataset/README.md`를 보세요.
-
-무료 Gemini 키는 호출 한도 때문에 느릴 수 있습니다. 작품 분석(임베딩 포함)은 작품당 수 분, 근거 질의 응답은 1분 안팎이 걸릴 수 있고, 채팅 일일 한도를 넘으면 429 오류가 납니다. 작품 수가 많으면 `MAX_SEGMENTS`를 줄이거나 유료 키를 쓰세요.
 
 무료 Gemini 키는 호출 한도 때문에 느릴 수 있습니다. 작품 분석(임베딩 포함)은 작품당 수 분, 근거 질의 응답은 1분 안팎이 걸릴 수 있고, 채팅 일일 한도를 넘으면 429 오류가 납니다. 작품 수가 많으면 `MAX_SEGMENTS`를 줄이거나 유료 키를 쓰세요.
 
@@ -34,9 +32,16 @@ curl -s localhost:8000/graph/ask -H "Content-Type: application/json" \
 | 간단 검색 | "평점 높은 소설 5개 보여줘" |
 | 근거 질의 | "Hamlet은 유령의 말이 사실인지 어떻게 확인해?" |
 | 일반 문답 | "Moby-Dick은 누가 썼어?" |
+| 여러 작품 | "Frankenstein과 Carmilla를 둘 다 좋아했는데 비슷한 책 추천해줘" (기준 작품 여러 개), "Treasure Island와 Moby-Dick에서 바다는 어떻게 그려져?" |
 | 모호한 질문 | 의도를 확신하지 못하면 되묻습니다 |
 
 근거 질의는 인용문이 해당 청크 원문에 실제로 있는지 검증하고, 검증된 주장만으로 답변을 만듭니다. 근거가 없으면 "확인할 수 없습니다"로 답합니다.
+
+질문에 작품이 여러 개 나오면 Router가 모두 `titles`에 담고, 작품마다 노드를 나눠 병렬로 실행한 뒤 합칩니다.
+- 추천: 기준 작품마다 축별 유사도를 구해 평균 내고, 기준 작품들은 모두 결과에서 뺍니다.
+- 근거 질의: 작품마다 따로 청크를 회수합니다(작품 필터로 다른 작품이 섞이지 않음). 전체 청크 수 `chunk_k`를 작품 수로 나누되 작품당 최소 2개입니다. Router가 원문 검색용 영어 질의(`search_query`)를 만들어 영어 원문과 비교합니다.
+- 일반 문답: 작품마다 정보를 모아 함께 넘깁니다.
+- 찾지 못한 제목은 버리지 않고 답변 앞에 알립니다. 응답의 `base_works`(찾은 작품), `missing_titles`(찾지 못한 제목)로도 확인할 수 있습니다.
 
 ## 작품 적재와 분석
 작품과 청크를 저장소에 넣은 뒤 분석 그래프를 실행하면 작품별 문체 통계, 내용·서사 서술 벡터, 청크 임베딩이 저장됩니다.
@@ -74,6 +79,21 @@ asyncio.run(main())
 문체 벡터는 두 부분입니다: 문장 길이 분포·대화 비율·어휘 다양성 등 8개 통계와, 최빈 기능어 30개(the, and, of …)의 상대빈도(문체 계량학의 Burrows' Delta 계열 특징). 각 부분을 작품 전체 평균·표준편차로 표준화해 코사인 유사도를 구하고, 두 유사도를 같은 비중으로 평균합니다.
 기준 작품 없이 설명으로 추천하는 경우(평가의 텍스트 질의도 같음)는 질의 임베딩을 작품의 내용·서사 서술 벡터, 원문 청크 평균 벡터와 각각 비교해 표준화한 뒤 결합합니다(`TEXT_CHUNK_WEIGHT`). 설명으로는 문체를 비교할 수 없어 내용·서사 축만 씁니다.
 
+## 노드별 모델과 프롬프트 설정 (Langfuse)
+프롬프트 본문과 노드별 설정은 Langfuse 프롬프트(`novel/router`, `novel/general`, `novel/grounded`)의 config로 관리합니다. Langfuse에 없거나 접속할 수 없으면 `prompts.py`의 기본값을 씁니다.
+
+| config 항목 | router | general | grounded | 설명 |
+|---|---|---|---|---|
+| `model` | `gemini-lite` | `gemini-lite` | `gpt-mini` | 질문 종류(노드)마다 쓸 LiteLLM 모델 |
+| `fallbacks` | `gemini-flash` | `gemini-flash` | `gemini-lite`, `gemini-flash` | 키 오류·크레딧 소진·한도 초과 시 다음 모델 |
+| `max_tokens` | 512 | 800 | 2000 | 출력 토큰 상한 |
+| `reasoning_effort` | `minimal` | `minimal` | `low` | 추론(thinking) 수준. Gemini 3.5는 `minimal`이면 thinking 토큰을 쓰지 않음 |
+| 기타 | `confidence_threshold` 0.5, `history_turns` 4, `history_chars` 400 | | `chunk_k` 4 | |
+
+- 분류·짧은 답변은 빠르고 한도가 넉넉한 Gemini lite, 인용 검증이 필요한 근거 질의는 OpenAI mini를 우선 씁니다. OpenAI 키가 없거나 크레딧이 없으면 그 모델은 서버 프로세스 동안 건너뛰고 Gemini로 처리합니다.
+- 모델이 지원하지 않는 인자(`reasoning_effort` 등)는 빼고 다시 호출합니다.
+- 컨테이너가 뜰 때 `prompt-seed`가 없는 프롬프트만 등록합니다. 코드의 기본값을 바꾼 뒤 이미 등록된 프롬프트에 반영하려면 `docker compose exec backend python -m novel_graph.seed_prompts --update`를 실행합니다(바뀐 프롬프트만 새 버전으로 올리고 `production` 라벨을 붙임). Langfuse UI에서 고친 production 버전도 기본값으로 바뀌니 주의하세요.
+
 ## 비교용 설정과 평가
 같은 그래프를 설정만 바꿔 비교할 수 있습니다 (`build_graph(repo, model, mode)`).
 - `proposed`: 다차원 점수 + 근거 검증 RAG
@@ -92,14 +112,15 @@ docker compose exec backend python -m novel_graph.eval.run qa \
 ```
 - 평점 CSV 열: `user_id, book_id, rating, title, pg_file_id, pg_id` (조인 키는 `pg_id`)
 - `questions.json`: `[{"work": "Hamlet", "question": "..."}]` (선택: `"split": "dev"` 등을 쓰면 `--split`으로 거를 수 있음)
-- `--log`를 주면 실행 조건(모델, 임베딩, 청크 크기, top-k, 프롬프트 해시)과 결과 요약이 JSON Lines로 쌓입니다.
+- `--log`를 주면 실행 조건(모델, 임베딩, 청크 크기, top-k, 프롬프트 해시·Langfuse 버전·config)과 결과 요약이 JSON Lines로 쌓입니다.
+- `--model`을 주면 모든 노드가 그 모델을 씁니다(Baseline과 같은 LLM 조건). 주지 않으면 노드별 config의 모델을 씁니다.
 - 인용 정확도와 답변 적합성은 LLM이 판정하므로 사람이 일부를 교차 확인하세요.
 
 ## 환경 변수
 | 이름 | 기본값 | 설명 |
 |---|---|---|
-| `LLM_MODEL` | `gemini-flash` | 질의응답용 LiteLLM 모델명 |
-| `LLM_FALLBACKS` | `gpt,claude-haiku` | 키 오류 시 순서대로 시도할 채팅 모델 (쉼표 구분) |
+| `LLM_MODEL` | `gemini-flash` | 노드 config에 `model`이 없을 때 쓰는 질의응답 모델명 |
+| `LLM_FALLBACKS` | `gpt,claude-haiku` | 노드 config에 `fallbacks`가 없을 때 키 오류·크레딧 소진·한도 초과 시 순서대로 시도할 채팅 모델 (쉼표 구분) |
 | `ANALYSIS_MODEL` | `LLM_MODEL` | 분석 그래프용 모델명 |
 | `EMBED_MODEL` | `bge-m3` (`LITELLM_EMBEDDING_MODEL` 값이 있으면 그 값) | 임베딩 모델명 |
 | `EMBED_FALLBACKS` | (없음) | 키 오류 시 시도할 임베딩 모델 (쉼표 구분) |
@@ -115,7 +136,8 @@ docker compose exec backend python -m novel_graph.eval.run qa \
 | `DATABASE_URL`, `LITELLM_BASE_URL`, `LITELLM_MASTER_KEY` | `.env` | 기존 설정 그대로 사용 |
 
 ## 구조
-- `graph.py`, `nodes.py`, `state.py`: 질의 그래프 (Router → general / recommend / search / grounded / clarify / fail)
+- `graph.py`, `nodes.py`, `state.py`: 질의 그래프 (route → search / clarify / fail / resolve → 작품별 work_info·work_sims·retrieve → general_answer / recommend_merge / grounded_answer, 설명 추천은 recommend_text)
+- `prompts.py`, `seed_prompts.py`: Langfuse 프롬프트·노드별 설정 불러오기와 기본값 등록
 - `analysis.py`: 분석 그래프 (load → embed_chunks → style → analyze_segments → synthesize → persist)
 - `repository.py`: 저장소 인터페이스, `postgres_repo.py`(PostgreSQL+pgvector), `memory_repo.py`(테스트용 메모리 구현), `schema.sql`
 - `scoring.py`, `style.py`, `citations.py`, `vecmath.py`: 점수 결합(축별 표준화), 문체 통계·기능어 빈도, 인용 검증, 벡터 계산

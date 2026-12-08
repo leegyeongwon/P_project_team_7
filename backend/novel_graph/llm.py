@@ -1,7 +1,7 @@
 import asyncio
 import json
 import os
-from typing import Optional, TypeVar
+from typing import Any, Optional, TypeVar
 
 from openai import AsyncOpenAI
 from pydantic import BaseModel, ValidationError
@@ -41,7 +41,19 @@ def is_auth_error(e: Exception) -> bool:
     )
 
 
-_unusable: set[str] = set()  # 키 오류로 사용할 수 없다고 확인된 모델
+def is_quota_error(e: Exception) -> bool:
+    """크레딧 소진·일일 한도 초과처럼 다른 제공사 모델로 넘어가야 하는 오류."""
+    low = str(e).lower()
+    return any(k in low for k in ("insufficient_quota", "exceeded your current quota", "billing", "credit balance", "resource_exhausted", "quota"))
+
+
+def is_billing_error(e: Exception) -> bool:
+    """결제·크레딧 문제처럼 이 프로세스에서 다시 시도해도 소용없는 오류."""
+    low = str(e).lower()
+    return any(k in low for k in ("insufficient_quota", "exceeded your current quota", "billing", "credit balance"))
+
+
+_unusable: set[str] = set()  # 키 오류·크레딧 소진으로 사용할 수 없다고 확인된 모델
 
 
 def candidate_models(first: Optional[str], fallbacks: Optional[list[str]] = None) -> list[str]:
@@ -53,11 +65,15 @@ def candidate_models(first: Optional[str], fallbacks: Optional[list[str]] = None
     return out
 
 
-async def _call(model: str, system: str, user: str, json_mode: bool) -> str:
+async def _call(model: str, system: str, user: str, json_mode: bool, params: Optional[dict[str, Any]] = None) -> str:
+    """params: max_tokens, reasoning_effort 같은 추가 인자. 모델이 지원하지 않으면 빼고 다시 시도한다."""
     last: Optional[Exception] = None
+    extra = dict(params or {})
     for attempt in range(MAX_RETRIES + 1):
         try:
-            kwargs = {"response_format": {"type": "json_object"}} if json_mode else {}
+            kwargs = dict(extra)
+            if json_mode:
+                kwargs["response_format"] = {"type": "json_object"}
             res = await get_client().chat.completions.create(
                 model=model,
                 messages=[
@@ -68,29 +84,43 @@ async def _call(model: str, system: str, user: str, json_mode: bool) -> str:
             )
             return res.choices[0].message.content or ""
         except Exception as e:  # 타임아웃·호출 제한 등
-            if is_auth_error(e):
+            if is_auth_error(e) or is_quota_error(e):
                 raise
             last = e
             low = str(e).lower()
             if json_mode and ("response_format" in low or "json_object" in low):
                 json_mode = False  # 모델이 JSON 모드를 지원하지 않으면 프롬프트 지시만으로 진행
                 continue
+            unsupported = [k for k in extra if k in low]
+            if unsupported and ("unsupported" in low or "not supported" in low or "invalid" in low):
+                for k in unsupported:
+                    extra.pop(k)  # 지원하지 않는 인자는 빼고 다시 호출
+                continue
             await asyncio.sleep(2.0 * (attempt + 1))
     raise RuntimeError(f"LLM 호출 실패: {last}")
 
 
-async def chat_text(system: str, user: str, model: Optional[str] = None, json_mode: bool = False) -> str:
+async def chat_text(
+    system: str,
+    user: str,
+    model: Optional[str] = None,
+    json_mode: bool = False,
+    fallbacks: Optional[list[str]] = None,
+    params: Optional[dict[str, Any]] = None,
+) -> str:
+    """model을 먼저 쓰고, 키 오류·크레딧 소진·한도 초과면 fallbacks(없으면 LLM_FALLBACKS) 순서로 넘어간다."""
     user = user[:MAX_INPUT_CHARS]
     last: Optional[Exception] = None
-    for m in candidate_models(model):
+    for m in candidate_models(model, fallbacks):
         try:
-            return await _call(m, system, user, json_mode)
+            return await _call(m, system, user, json_mode, params)
         except Exception as e:
-            if not is_auth_error(e):
+            if is_auth_error(e) or is_billing_error(e):
+                _unusable.add(m)  # 키가 없거나 잘못됐거나 크레딧이 없음 → 이 프로세스에서는 다시 쓰지 않음
+            elif not is_quota_error(e):
                 raise
-            _unusable.add(m)  # 이 모델의 키가 없거나 잘못됨 → 다음 후보로
-            last = e
-    raise RuntimeError(f"사용할 수 있는 LLM이 없습니다. .env의 API 키를 확인하세요: {last}")
+            last = e  # 한도 초과는 다음 후보로만 넘어감
+    raise RuntimeError(f"사용할 수 있는 LLM이 없습니다. .env의 API 키와 크레딧을 확인하세요: {last}")
 
 
 def _extract_json(raw: str) -> str:
@@ -116,7 +146,14 @@ def _parse(schema: type[T], raw: str) -> T:
     return schema.model_validate(data)
 
 
-async def chat_json(system: str, user: str, schema: type[T], model: Optional[str] = None) -> T:
+async def chat_json(
+    system: str,
+    user: str,
+    schema: type[T],
+    model: Optional[str] = None,
+    fallbacks: Optional[list[str]] = None,
+    params: Optional[dict[str, Any]] = None,
+) -> T:
     sys_prompt = (
         f"{system}\n\n출력 형식: 아래 필드를 가진 JSON 객체 하나만 출력하세요. "
         "필드 설명은 형식 안내일 뿐이며, 설명이나 스키마를 그대로 출력하지 말고 실제 값을 채우세요.\n"
@@ -124,7 +161,7 @@ async def chat_json(system: str, user: str, schema: type[T], model: Optional[str
     )
     last: Optional[Exception] = None
     for _ in range(3):
-        raw = await chat_text(sys_prompt, user, model, json_mode=True)
+        raw = await chat_text(sys_prompt, user, model, json_mode=True, fallbacks=fallbacks, params=params)
         try:
             return _parse(schema, raw)
         except (ValidationError, ValueError) as e:

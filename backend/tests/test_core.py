@@ -155,7 +155,7 @@ def test_graph_branches(monkeypatch):
     repo = _repo()
     decisions = {}
 
-    async def fake_json(system, user, schema, model=None):
+    async def fake_json(system, user, schema, model=None, **kw):
         if schema is RouterDecision:
             return decisions[user.split("질문:")[-1].strip()]
         return nodes.GroundedAnswer(
@@ -163,8 +163,11 @@ def test_graph_branches(monkeypatch):
             claims=[nodes.Claim(claim="c", chunk_id="3-0", quote="whale sea ship harpoon"), nodes.Claim(claim="d", chunk_id="3-0", quote="not present anywhere in text")],
         )
 
-    async def fake_text(s, u, m=None):
+    async def fake_text(s, u, m=None, **kw):
+        texts.append(u)
         return "general"
+
+    texts = []
 
     monkeypatch.setattr(nodes, "chat_json", fake_json)
     monkeypatch.setattr(nodes, "chat_text", fake_text)
@@ -191,3 +194,60 @@ def test_graph_branches(monkeypatch):
     assert out["works"][0]["work_id"] == "2"
     out = run(b.ainvoke({"query": "txt"}))
     assert out["works"][0]["work_id"] == "3"
+
+    # 작품이 여러 개인 질문: 두 번째 작품을 버리지 않는다
+    decisions["rec2"] = RouterDecision(intent="recommend", confidence=0.9, titles=["Pride and Prejudice", "Moby Dick"])
+    out = run(g.ainvoke({"query": "rec2"}))
+    assert [w["work_id"] for w in out["works"]] == ["2"]  # 기준 작품 둘 다 제외
+    assert "'Pride and Prejudice', 'Moby Dick'" in out["answer"]
+    assert [w["work_id"] for w in out["resolved"]] == ["1", "3"]
+    decisions["g2"] = RouterDecision(intent="grounded", confidence=0.9, titles=["Moby Dick", "Emma"], search_query="whale")
+    out = run(g.ainvoke({"query": "g2"}))
+    assert {c.work_id for p in out["parts"] for c in p["chunks"]} == {"3", "2"}  # 작품마다 따로 회수
+    assert len(out["citations"]) == 1
+    decisions["gen2"] = RouterDecision(intent="general", confidence=0.9, titles=["Emma", "Moby Dick"])
+    texts.clear()
+    run(g.ainvoke({"query": "gen2"}))
+    assert '"Emma"' in texts[0] and '"Moby Dick"' in texts[0]
+    # 찾지 못한 제목은 조용히 버리지 않고 알린다
+    decisions["miss"] = RouterDecision(intent="recommend", confidence=0.9, titles=["Emma", "No Such Book"])
+    out = run(g.ainvoke({"query": "miss"}))
+    assert "'No Such Book'" in out["answer"] and out["missing"] == ["No Such Book"] and out["works"]
+    decisions["miss_all"] = RouterDecision(intent="grounded", confidence=0.9, titles=["No Such Book"])
+    assert "찾지 못했습니다" in run(g.ainvoke({"query": "miss_all"}))["answer"]
+
+
+def test_router_decision_titles_compat():
+    d = RouterDecision.model_validate({"intent": "recommend", "confidence": 0.9, "base_title": "Emma", "titles": ["Hamlet"]})
+    assert d.titles == ["Emma", "Hamlet"] and d.base_title == "Emma"
+    d = RouterDecision.model_validate({"intent": "general", "confidence": 0.9, "titles": "Emma", "search_query": None})
+    assert d.titles == ["Emma"] and d.search_query is None
+    assert RouterDecision(intent="search", confidence=0.5).base_title is None
+
+
+def test_chunks_per_work():
+    assert nodes.chunks_per_work(4, 1) == 4
+    assert nodes.chunks_per_work(4, 2) == 2
+    assert nodes.chunks_per_work(4, 3) == 2  # 작품마다 최소 2개
+    assert nodes.chunks_per_work(8, 3) == 3
+
+
+def test_llm_falls_back_on_quota_and_passes_params(monkeypatch):
+    from novel_graph import llm
+
+    seen = []
+
+    async def fake_call(m, system, user, json_mode, params=None):
+        seen.append((m, params))
+        if m == "paid":
+            raise RuntimeError("Error code: 429 - insufficient_quota: You exceeded your current quota")
+        return "ok"
+
+    monkeypatch.setattr(llm, "_call", fake_call)
+    monkeypatch.setattr(llm, "_unusable", set())
+    out = run(llm.chat_text("s", "u", "paid", fallbacks=["free"], params={"max_tokens": 10}))
+    assert out == "ok" and seen == [("paid", {"max_tokens": 10}), ("free", {"max_tokens": 10})]
+    assert "paid" in llm._unusable  # 크레딧 소진 모델은 다시 시도하지 않음
+    seen.clear()
+    run(llm.chat_text("s", "u", "paid", fallbacks=["free"]))
+    assert [m for m, _ in seen] == ["free"]

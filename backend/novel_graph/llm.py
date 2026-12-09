@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import time
 from typing import Any, Optional, TypeVar
 
 from openai import AsyncOpenAI
@@ -48,12 +49,43 @@ def is_quota_error(e: Exception) -> bool:
 
 
 def is_billing_error(e: Exception) -> bool:
-    """결제·크레딧 문제처럼 이 프로세스에서 다시 시도해도 소용없는 오류."""
+    """결제·크레딧 문제처럼 이 프로세스에서 다시 시도해도 소용없는 오류.
+
+    Gemini의 분당·일일 한도 초과(429)도 "exceeded your current quota ... billing details"라는 문구를 쓰므로
+    그 문구로는 판정하지 않는다 (한도는 시간이 지나면 풀림).
+    """
     low = str(e).lower()
-    return any(k in low for k in ("insufficient_quota", "exceeded your current quota", "billing", "credit balance"))
+    return any(k in low for k in ("insufficient_quota", "credit balance", "no credits remaining"))
 
 
-_unusable: set[str] = set()  # 키 오류·크레딧 소진으로 사용할 수 없다고 확인된 모델
+class _Unusable:
+    """키 오류·크레딧 소진으로 잠시 건너뛸 모델. ttl초가 지나면 다시 시도한다.
+
+    LiteLLM이 자체 폴백까지 실패하면 마지막 폴백 모델의 오류(예: 다른 제공사의 크레딧 소진)가
+    요청한 모델의 오류로 돌아오므로, 영구히 빼지 않고 일정 시간만 뺀다.
+    """
+
+    def __init__(self, ttl: float = 600.0):
+        self.ttl = ttl
+        self._until: dict[str, float] = {}
+
+    def add(self, model: str) -> None:
+        self._until[model] = time.monotonic() + self.ttl
+
+    def __contains__(self, model: object) -> bool:
+        t = self._until.get(model)  # type: ignore[arg-type]
+        if t is None:
+            return False
+        if time.monotonic() >= t:
+            del self._until[model]  # type: ignore[arg-type]
+            return False
+        return True
+
+    def clear(self) -> None:
+        self._until.clear()
+
+
+_unusable = _Unusable()
 
 
 def candidate_models(first: Optional[str], fallbacks: Optional[list[str]] = None) -> list[str]:
@@ -116,7 +148,7 @@ async def chat_text(
             return await _call(m, system, user, json_mode, params)
         except Exception as e:
             if is_auth_error(e) or is_billing_error(e):
-                _unusable.add(m)  # 키가 없거나 잘못됐거나 크레딧이 없음 → 이 프로세스에서는 다시 쓰지 않음
+                _unusable.add(m)  # 키가 없거나 잘못됐거나 크레딧이 없음 → 잠시(ttl) 건너뜀
             elif not is_quota_error(e):
                 raise
             last = e  # 한도 초과는 다음 후보로만 넘어감

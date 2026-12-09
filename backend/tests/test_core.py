@@ -262,13 +262,36 @@ def test_llm_falls_back_on_quota_and_passes_params(monkeypatch):
         return "ok"
 
     monkeypatch.setattr(llm, "_call", fake_call)
-    monkeypatch.setattr(llm, "_unusable", set())
+    monkeypatch.setattr(llm, "_unusable", llm._Unusable())
     out = run(llm.chat_text("s", "u", "paid", fallbacks=["free"], params={"max_tokens": 10}))
     assert out == "ok" and seen == [("paid", {"max_tokens": 10}), ("free", {"max_tokens": 10})]
-    assert "paid" in llm._unusable  # 크레딧 소진 모델은 다시 시도하지 않음
+    assert "paid" in llm._unusable  # 크레딧 소진 모델은 한동안 다시 시도하지 않음
     seen.clear()
     run(llm.chat_text("s", "u", "paid", fallbacks=["free"]))
     assert [m for m, _ in seen] == ["free"]
+    llm._unusable.ttl = 0  # 일정 시간이 지나면 다시 시도
+    llm._unusable.add("paid")
+    assert "paid" not in llm._unusable
+
+
+def test_rate_limit_does_not_disable_model(monkeypatch):
+    from novel_graph import llm
+
+    calls = {"n": 0}
+
+    async def fake_call(m, system, user, json_mode, params=None):
+        calls["n"] += 1
+        if m == "lite" and calls["n"] == 1:
+            raise RuntimeError(
+                "429 RESOURCE_EXHAUSTED: You exceeded your current quota, please check your plan and billing details."
+            )
+        return m
+
+    monkeypatch.setattr(llm, "_call", fake_call)
+    monkeypatch.setattr(llm, "_unusable", llm._Unusable())
+    assert run(llm.chat_text("s", "u", "lite", fallbacks=["flash"])) == "flash"
+    assert "lite" not in llm._unusable  # 한도 초과는 시간이 지나면 풀리므로 다음 요청에서 다시 사용
+    assert run(llm.chat_text("s", "u", "lite", fallbacks=["flash"])) == "lite"
 
 
 def test_bm25_and_rrf():

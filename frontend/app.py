@@ -161,7 +161,9 @@ def enable_horizontal_wheel_scroll(shelf_id: str = "book-shelf"):
             const parentDoc = window.parent.document;
 
             function attachWheelHandler() {{
-                const shelf = parentDoc.getElementById("{shelf_id}");
+                const marker = parentDoc.getElementById("{shelf_id}");
+                if (!marker) return false;
+                const shelf = marker.closest('[data-testid="stHorizontalBlock"]');
                 if (!shelf) return false;
                 if (shelf.dataset.wheelBound === "true") return true;
 
@@ -245,13 +247,7 @@ def render_work_cards(works: list[dict], msg_idx: int):
     for idx, (col, work) in enumerate(zip(cols, works)):
         w_id = str(work.get("work_id", f"{msg_idx}_{idx}"))
         with col:
-            # 첫 번째 컬럼 안에 마커 id를 심어 해당 가로 행을 CSS/JS가 정확히 찾게 함
-            marker_html = f'<div id="{shelf_id}" style="display:none;"></div>' if idx == 0 else ""
-
             with st.container(border=True):
-                if marker_html:
-                    st.markdown(marker_html, unsafe_allow_html=True)
-
                 title = work.get("title", "제목 없음")
                 safe_title = html.escape(title)
                 color_key = str(work.get("work_id") or title)
@@ -268,7 +264,15 @@ def render_work_cards(works: list[dict], msg_idx: int):
                     "rgba(255,255,255,0.08) 100%)"
                 )
 
-                # 세로로 길쭉한 양장본 비율 (높이 285px)
+                # 첫 번째 카드의 표지 div 안쪽에 마커 id를 심어 해당 가로 행을 CSS/JS가 찾게 함
+                # (별도 st.markdown이나 표지 앞에 두면 빈 <p>가 생겨 여백이 늘어남)
+                marker = (
+                    f'<span id="{shelf_id}" style="position:absolute;width:0;height:0;overflow:hidden;"></span>'
+                    if idx == 0
+                    else ""
+                )
+
+                # 양장본 비율
                 cover_html = (
                     f'<div style="position:relative;height:285px;background:{style["bg"]};'
                     f"border-radius:3px 10px 10px 3px;"
@@ -276,6 +280,7 @@ def render_work_cards(works: list[dict], msg_idx: int):
                     f"overflow:hidden;margin-bottom:10px;display:flex;flex-direction:column;"
                     f"justify-content:space-between;padding:14px 12px 14px 22px;"
                     f'font-family:Georgia,\'Noto Serif KR\',\'Nanum Myeongjo\',serif;">'
+                    f"{marker}"
                     f'<div style="position:absolute;top:0;left:0;bottom:0;width:14px;'
                     f'background:{spine_bg};border-right:1px solid rgba(0,0,0,0.35);"></div>'
                     f'<div style="position:absolute;top:9px;right:9px;bottom:9px;left:20px;'
@@ -365,10 +370,10 @@ if prompt:
     with st.chat_message("assistant"):
         try:
             with st.status("소설 추천 파이프라인 실행 중...", expanded=True) as status:
-                st.write("1. 질문 의도 및 장르 필터 확인 중...")
-                st.write("2. 작품 유사도 및 취향 축 매칭 검색 중...")
+                st.write("질문 의도 및 장르 필터 확인 중...")
+                st.write("작품 유사도 및 취향 축 매칭 검색 중...")
                 res = ask(st.session_state.messages, filters=filter_str)
-                st.write("3. 추천 도서 카드 및 답변 구성 완료!")
+                st.write("추천 도서 카드 및 답변 구성 완료!")
                 status.update(label="추천 완료", state="complete", expanded=False)
         except requests.RequestException:
             st.session_state.messages.pop()

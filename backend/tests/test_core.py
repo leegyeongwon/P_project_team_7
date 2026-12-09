@@ -10,10 +10,18 @@ from novel_graph.eval.metrics import citation_scores, ndcg_at_k, percentile
 from novel_graph.eval.relevance import cooccurrence_relevance
 from novel_graph.graph import build_graph
 from novel_graph.memory_repo import InMemoryRepository, normalize_title
-from novel_graph.repository import Chunk, Features, Work
-from novel_graph.scoring import combine_scores, normalize_weights, to_unit
+from novel_graph.repository import Chunk, Features, Work, WorkAnalysis
+from novel_graph.scoring import blend_z, combine_scores, normalize_weights, to_unit
 from novel_graph.state import RouterDecision
-from novel_graph.style import STYLE_DIM, StyleNorm, compute_style_stats
+from novel_graph.style import (
+    FUNCTION_WORDS,
+    STAT_DIM,
+    STYLE_DIM,
+    StyleNorm,
+    compute_style_stats,
+    function_word_freqs,
+    style_similarities,
+)
 
 
 def run(coro):
@@ -28,10 +36,31 @@ def test_to_unit_and_weights():
 
 
 def test_combine_scores_excludes_and_renormalizes():
-    per = {"style": {"a": 1.0, "b": 0.0}, "content": {"a": 0.5}, "narrative": {}}
+    per = {"style": {"a": 1.0, "b": 0.0, "c": 0.5}, "content": {"a": 0.5, "c": 0.1}, "narrative": {}}
     r = combine_scores(per, {"style": 1, "content": 1}, {"b"}, 5)
-    assert [x["work_id"] for x in r] == ["a"]
-    assert abs(r[0]["score"] - 0.875) < 1e-9
+    assert [x["work_id"] for x in r] == ["a", "c"]
+    assert r[0]["axis_scores"] == {"style": 1.0, "content": 0.75}
+    assert 0.5 < r[0]["score"] < 1 and 0 < r[1]["score"] < 0.5
+
+
+def test_combine_scores_standardizes_axes():
+    # 문체 축은 값이 넓게 퍼져 있고 내용 축은 좁게 몰려 있어도, 표준화 후에는 두 축이 같은 비중을 가진다
+    # (s+1)/2 평균이면 a가 1위지만(문체 차이가 지배), 표준화하면 내용 축 차이도 같은 비중이라 b가 1위
+    per = {
+        "style": {"a": 0.30, "b": 0.20, "c": -0.50},
+        "content": {"a": 0.80, "b": 0.86, "c": 0.83},
+    }
+    r = combine_scores(per, {"style": 1, "content": 1}, set(), 3)
+    assert [x["work_id"] for x in r] == ["b", "a", "c"]
+    single = combine_scores({"content": {"x": 0.3}}, {}, set(), 5)
+    assert single[0]["score"] == 0.5  # 후보가 하나면 z=0
+
+
+def test_blend_z():
+    out = blend_z({"content": {"a": 0.9, "b": 0.1}, "chunk_mean": {"a": 0.4, "b": 0.2, "c": 0.3}}, {"content": 0.5, "chunk_mean": 0.5})
+    assert set(out) == {"a", "b", "c"}
+    assert out["a"] > out["b"]
+    assert abs(out["c"]) < 1e-9  # chunk_mean에만 있고 평균값
 
 
 def test_citation_verification():
@@ -52,6 +81,22 @@ def test_style_stats_and_norm():
     assert compute_style_stats("") == [0.0] * STYLE_DIM
     n = StyleNorm.fit([s, [x * 2 for x in s]])
     assert n.apply(s).shape == (STYLE_DIM,)
+    fw = s[STAT_DIM:]
+    assert len(fw) == len(FUNCTION_WORDS) and fw[FUNCTION_WORDS.index("the")] > 0
+    assert abs(sum(function_word_freqs("the the cat")) - 2 / 3) < 1e-9
+
+
+def test_style_similarities_mixed_lengths():
+    a = compute_style_stats("The cat sat on the mat. It was happy.\n\n" * 30)
+    b = compute_style_stats("I told you, and you said it was not his!\n\n" * 30)
+    c = compute_style_stats("Of the people, by the people, for the people.\n\n" * 30)
+    d = compute_style_stats("The dog sat on the rug. It was happy too.\n\n" * 30)
+    old = a[:STAT_DIM]  # 기능어 빈도가 없는 이전 형식
+    sims = dict(style_similarities({"a": a, "b": b, "c": c, "d": d, "old": old}, "a"))
+    assert set(sims) == {"a", "b", "c", "d", "old"}
+    assert abs(sims["a"] - 1) < 1e-6
+    assert sims["d"] > sims["b"]
+    assert style_similarities({"a": a}, "zzz") == []
 
 
 def test_segments_and_merge():
@@ -94,6 +139,7 @@ def _repo():
         vec = run(emb.embed([body]))[0]
         run(repo.save_chunk_embeddings(wid, {f"{wid}-0": vec}))
         run(repo.save_features(wid, Features([1, 2, 3, 4, 5, 6, 7, 8], vec, vec, vec)))
+        run(repo.save_analysis(wid, WorkAnalysis(f"{title} summary", f"{title} content", f"{title} narrative")))
     return repo
 
 
@@ -103,22 +149,31 @@ def test_repo_similarity_and_chunk_search():
     assert sims["2"] > sims["3"]
     assert run(repo.find_work("moby dick")).work_id == "3"
     assert run(repo.search_chunks("whale harpoon", None, 1))[0].work_id == "3"
+    assert run(repo.works_by_text("whale harpoon ocean", "content", 1))[0][0] == "3"
 
 
 def test_graph_branches(monkeypatch):
     repo = _repo()
     decisions = {}
 
-    async def fake_json(system, user, schema, model=None):
+    async def fake_json(system, user, schema, model=None, **kw):
         if schema is RouterDecision:
             return decisions[user.split("질문:")[-1].strip()]
+        if schema is nodes.Explanations:
+            explain_inputs.append(user)
+            ids = [line.split("work_id=")[1].split(" ")[0] for line in user.splitlines() if line.startswith("<work_id=")]
+            return nodes.Explanations(items=[nodes.Reason(work_id=i, reason=f"reason-{i}") for i in ids] + [nodes.Reason(work_id="zzz", reason="x")])
         return nodes.GroundedAnswer(
             answer="a",
             claims=[nodes.Claim(claim="c", chunk_id="3-0", quote="whale sea ship harpoon"), nodes.Claim(claim="d", chunk_id="3-0", quote="not present anywhere in text")],
         )
 
-    async def fake_text(s, u, m=None):
+    async def fake_text(s, u, m=None, **kw):
+        texts.append(u)
         return "general"
+
+    texts = []
+    explain_inputs = []
 
     monkeypatch.setattr(nodes, "chat_json", fake_json)
     monkeypatch.setattr(nodes, "chat_text", fake_text)
@@ -126,6 +181,17 @@ def test_graph_branches(monkeypatch):
     decisions["rec"] = RouterDecision(intent="recommend", confidence=0.9, base_title="Pride and Prejudice")
     out = run(g.ainvoke({"query": "rec"}))
     assert out["works"][0]["work_id"] == "2" and all(w["work_id"] != "1" for w in out["works"])
+    # 추천 이유: 기준·추천 작품의 설명 글을 넣고, 목록에 없는 work_id의 이유는 버린다
+    assert "Pride and Prejudice narrative" in explain_inputs[-1] and "Emma content" in explain_inputs[-1]
+    assert out["works"][0]["reason"] == "reason-2" and "reason-2" in out["answer"] and "zzz" not in out["answer"]
+    assert out["works"][0]["axis_ranks"] and "위" in out["answer"]
+    decisions["txt"] = RouterDecision(intent="recommend", confidence=0.9, description="whale hunting voyage on the ocean")
+    out = run(g.ainvoke({"query": "txt"}))
+    assert out["works"][0]["work_id"] == "3"
+    assert set(out["works"][0]["axis_scores"]) == {"content", "narrative"}
+    assert all(0 <= v <= 1 for w in out["works"] for v in w["axis_scores"].values())
+    decisions["none"] = RouterDecision(intent="recommend", confidence=0.9)
+    assert "기준이 될 작품" in run(g.ainvoke({"query": "none"}))["answer"]
     decisions["g"] = RouterDecision(intent="grounded", confidence=0.9, base_title="Moby Dick")
     out = run(g.ainvoke({"query": "g"}))
     assert len(out["citations"]) == 1 and out["claims_total"] == 2
@@ -134,5 +200,105 @@ def test_graph_branches(monkeypatch):
     out = run(g.ainvoke({"query": "unknown"}))  # Router 실패
     assert out["error"] and "처리하지 못했습니다" in out["answer"]
     b = build_graph(repo, mode="baseline_a")
+    n_explain = len(explain_inputs)
     out = run(b.ainvoke({"query": "rec"}))
     assert out["works"][0]["work_id"] == "2"
+    assert len(explain_inputs) == n_explain  # 비교 실험 모드에서는 이유를 만들지 않음
+    out = run(b.ainvoke({"query": "txt"}))
+    assert out["works"][0]["work_id"] == "3"
+
+    # 작품이 여러 개인 질문: 두 번째 작품을 버리지 않는다
+    decisions["rec2"] = RouterDecision(intent="recommend", confidence=0.9, titles=["Pride and Prejudice", "Moby Dick"])
+    out = run(g.ainvoke({"query": "rec2"}))
+    assert [w["work_id"] for w in out["works"]] == ["2"]  # 기준 작품 둘 다 제외
+    assert "'Pride and Prejudice', 'Moby Dick'" in out["answer"]
+    assert [w["work_id"] for w in out["resolved"]] == ["1", "3"]
+    decisions["g2"] = RouterDecision(intent="grounded", confidence=0.9, titles=["Moby Dick", "Emma"], search_query="whale")
+    out = run(g.ainvoke({"query": "g2"}))
+    assert {c.work_id for p in out["parts"] for c in p["chunks"]} == {"3", "2"}  # 작품마다 따로 회수
+    assert len(out["citations"]) == 1
+    decisions["gen2"] = RouterDecision(intent="general", confidence=0.9, titles=["Emma", "Moby Dick"])
+    texts.clear()
+    run(g.ainvoke({"query": "gen2"}))
+    assert '"Emma"' in texts[0] and '"Moby Dick"' in texts[0]
+    assert "Moby Dick narrative" in texts[0]  # 비교 질문에 작품 설명 글을 넣는다
+    # 찾지 못한 제목은 조용히 버리지 않고 알린다
+    decisions["miss"] = RouterDecision(intent="recommend", confidence=0.9, titles=["Emma", "No Such Book"])
+    out = run(g.ainvoke({"query": "miss"}))
+    assert "'No Such Book'" in out["answer"] and out["missing"] == ["No Such Book"] and out["works"]
+    decisions["miss_all"] = RouterDecision(intent="grounded", confidence=0.9, titles=["No Such Book"])
+    assert "찾지 못했습니다" in run(g.ainvoke({"query": "miss_all"}))["answer"]
+
+
+def test_router_decision_titles_compat():
+    d = RouterDecision.model_validate({"intent": "recommend", "confidence": 0.9, "base_title": "Emma", "titles": ["Hamlet"]})
+    assert d.titles == ["Emma", "Hamlet"] and d.base_title == "Emma"
+    d = RouterDecision.model_validate({"intent": "general", "confidence": 0.9, "titles": "Emma", "search_query": None})
+    assert d.titles == ["Emma"] and d.search_query is None
+    assert RouterDecision(intent="search", confidence=0.5).base_title is None
+
+
+def test_axis_ranks():
+    ranks, total = nodes.axis_ranks({"content": {"a": 0.9, "b": 0.5, "base": 1.0}, "style": {"a": 0.1, "b": 0.7}}, {"base"})
+    assert total == 2 and ranks["content"] == {"a": 1, "b": 2} and ranks["style"] == {"b": 1, "a": 2}
+
+
+def test_chunks_per_work():
+    assert nodes.chunks_per_work(4, 1) == 4
+    assert nodes.chunks_per_work(4, 2) == 2
+    assert nodes.chunks_per_work(4, 3) == 2  # 작품마다 최소 2개
+    assert nodes.chunks_per_work(8, 3) == 3
+
+
+def test_llm_falls_back_on_quota_and_passes_params(monkeypatch):
+    from novel_graph import llm
+
+    seen = []
+
+    async def fake_call(m, system, user, json_mode, params=None):
+        seen.append((m, params))
+        if m == "paid":
+            raise RuntimeError("Error code: 429 - insufficient_quota: You exceeded your current quota")
+        return "ok"
+
+    monkeypatch.setattr(llm, "_call", fake_call)
+    monkeypatch.setattr(llm, "_unusable", llm._Unusable())
+    out = run(llm.chat_text("s", "u", "paid", fallbacks=["free"], params={"max_tokens": 10}))
+    assert out == "ok" and seen == [("paid", {"max_tokens": 10}), ("free", {"max_tokens": 10})]
+    assert "paid" in llm._unusable  # 크레딧 소진 모델은 한동안 다시 시도하지 않음
+    seen.clear()
+    run(llm.chat_text("s", "u", "paid", fallbacks=["free"]))
+    assert [m for m, _ in seen] == ["free"]
+    llm._unusable.ttl = 0  # 일정 시간이 지나면 다시 시도
+    llm._unusable.add("paid")
+    assert "paid" not in llm._unusable
+
+
+def test_rate_limit_does_not_disable_model(monkeypatch):
+    from novel_graph import llm
+
+    calls = {"n": 0}
+
+    async def fake_call(m, system, user, json_mode, params=None):
+        calls["n"] += 1
+        if m == "lite" and calls["n"] == 1:
+            raise RuntimeError(
+                "429 RESOURCE_EXHAUSTED: You exceeded your current quota, please check your plan and billing details."
+            )
+        return m
+
+    monkeypatch.setattr(llm, "_call", fake_call)
+    monkeypatch.setattr(llm, "_unusable", llm._Unusable())
+    assert run(llm.chat_text("s", "u", "lite", fallbacks=["flash"])) == "flash"
+    assert "lite" not in llm._unusable  # 한도 초과는 시간이 지나면 풀리므로 다음 요청에서 다시 사용
+    assert run(llm.chat_text("s", "u", "lite", fallbacks=["flash"])) == "lite"
+
+
+def test_bm25_and_rrf():
+    from novel_graph.lexical import bm25_scores, hybrid_ids, rrf
+
+    docs = {"a": "the heath at night", "b": "she fell into the weir and drowned", "c": "night night night heath"}
+    s = bm25_scores("drowned in the weir at night", list(docs.values()))
+    assert s[1] == max(s)  # 드문 단어(weir, drowned)가 많은 청크가 위
+    assert rrf([["x", "y"], ["y", "z"]], 2) == ["y", "x"]
+    assert hybrid_ids(["a", "c"], docs, "weir drowned", 2)[0] in {"a", "b"} and "b" in hybrid_ids(["a", "c"], docs, "weir drowned", 2)

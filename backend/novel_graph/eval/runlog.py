@@ -1,4 +1,4 @@
-"""평가 실행 조건 기록: 모델, 임베딩, 청크 크기, top-k, 프롬프트 해시."""
+"""평가 실행 조건 기록: 모델, 임베딩, 청크 크기, top-k, 프롬프트 해시·버전·config."""
 import hashlib
 import json
 import subprocess
@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from .. import analysis, config, nodes
+from .. import analysis, config, nodes, prompts
 
 
 def _h(text: str) -> str:
@@ -34,6 +34,12 @@ async def chunk_stats(repo) -> dict[str, Any]:
     }
 
 
+async def _prompt_meta(name: str) -> dict[str, Any]:
+    """실행에 쓰인 프롬프트(Langfuse 버전 또는 기본값)의 해시와 config."""
+    p = await prompts.load(name)
+    return {"hash": _h(p.text), "version": p.version, "config": p.config}
+
+
 async def build_run_meta(repo, command: str, params: Optional[dict] = None) -> dict[str, Any]:
     return {
         "time": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -49,8 +55,10 @@ async def build_run_meta(repo, command: str, params: Optional[dict] = None) -> d
         "top_k": nodes.TOP_K,
         "data": await chunk_stats(repo),
         "prompts": {
-            "router": _h(nodes.ROUTER_SYSTEM),
-            "grounded": _h(nodes.GROUNDED_SYSTEM),
+            "router": await _prompt_meta(prompts.ROUTER),
+            "general": await _prompt_meta(prompts.GENERAL),
+            "grounded": await _prompt_meta(prompts.GROUNDED),
+            "explain": await _prompt_meta(prompts.EXPLAIN),
             "segment": _h(analysis.SEGMENT_SYSTEM),
             "synthesis": _h(analysis.SYNTH_SYSTEM),
         },

@@ -1,0 +1,6 @@
+[theme]
+primaryColor = "#7C4D2B"          # 버튼, 포커스, 선택 태그 포인트 컬러(따뜻한 가죽/브라운)
+backgroundColor = "#FAF7F2"       # 메인 화면 배경(연한 아이보리/종이 톤)
+secondaryBackgroundColor = "#F1ECE2" # 사이드바, 입력/컨테이너 배경(옅은 크림 베이지)
+textColor = "#231F1C"             # 기본 본문 텍스트(먹색에 가까운 짙은 갈색)
+font = "sans serif"

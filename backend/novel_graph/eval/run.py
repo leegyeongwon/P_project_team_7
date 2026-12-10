@@ -63,7 +63,9 @@ async def rank_works(repo, base: str, mode: str, weights: Optional[dict] = None,
     else:
         per_axis = {a: dict(await repo.similar_works(base, a, SIM_CANDIDATES)) for a in AXES}
         weights = weights or {}
-    return [r["work_id"] for r in combine_scores(per_axis, weights, {base}, k)]
+    # 서비스와 같은 순위: 전체 작품 쌍 기준 점수 (축이 하나면 순서는 같음)
+    ranges = await repo.pair_ranges() if mode != "baseline_a" else None
+    return [r["work_id"] for r in combine_scores(per_axis, weights, {base}, k, ranges)]
 
 
 async def run_retrieval(repo, ratings, bases: list[str], min_support: int) -> dict:

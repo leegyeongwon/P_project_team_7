@@ -1,3 +1,4 @@
+import pytest
 import asyncio
 
 import numpy as np
@@ -11,7 +12,16 @@ from novel_graph.eval.relevance import cooccurrence_relevance
 from novel_graph.graph import build_graph
 from novel_graph.memory_repo import InMemoryRepository, normalize_title
 from novel_graph.repository import Chunk, Features, Work, WorkAnalysis
-from novel_graph.scoring import blend_z, combine_scores, normalize_weights, to_unit
+from novel_graph.scoring import (
+    apply_display_scores,
+    axis_pair_ranges,
+    blend_z,
+    calibrated,
+    combine_scores,
+    normalize_weights,
+    pair_range,
+    to_unit,
+)
 from novel_graph.state import RouterDecision
 from novel_graph.style import (
     FUNCTION_WORDS,
@@ -54,6 +64,38 @@ def test_combine_scores_standardizes_axes():
     assert [x["work_id"] for x in r] == ["b", "a", "c"]
     single = combine_scores({"content": {"x": 0.3}}, {}, set(), 5)
     assert single[0]["score"] == 0.5  # 후보가 하나면 z=0
+
+
+def test_display_scores_use_pair_ranges():
+    # 상위 작품의 종합 점수가 후보 안 상대 위치(1 근처)가 아니라 전체 작품 쌍 기준 값이 되고, 순위는 그대로
+    assert pair_range([0.0, 0.5, 1.0]) is not None and pair_range([0.3, 0.3, 0.3]) is None
+    assert calibrated(0.45, (0.4, 0.9)) == pytest.approx(0.1) and calibrated(0.95, (0.4, 0.9)) == 1.0
+    per = {"style": {"a": 0.9, "b": 0.1, "c": -0.5}, "content": {"a": 0.60, "b": 0.58, "c": 0.45}}
+    ranked = combine_scores(per, {}, set(), 3)
+    assert ranked[0]["score"] > 0.8
+    out = apply_display_scores(ranked, per, {}, {"style": (-0.8, 1.0), "content": (0.4, 0.8)})
+    assert [r["work_id"] for r in out] == ["a", "b", "c"]
+    assert out[0]["axis_scores"]["content"] == pytest.approx(0.5)
+    assert out[0]["score"] == pytest.approx((calibrated(0.9, (-0.8, 1.0)) + 0.5) / 2)
+    # ranges를 주면 combine_scores가 그 점수로 순위를 매긴다 (표시 점수와 순서가 일치)
+    ranges = {"style": (-0.8, 1.0), "content": (0.4, 0.8)}
+    per2 = {"style": {"p": 0.9, "q": 0.95}, "content": {"p": 0.75, "q": 0.41}, "narrative": {}}
+    ranked2 = combine_scores(per2, {}, set(), 2, ranges)
+    assert [r["score"] for r in ranked2] == sorted((r["score"] for r in ranked2), reverse=True)
+    assert ranked2[0]["work_id"] == "p" and ranked2[0]["score"] < 1
+    # 사용하는 축에 범위가 하나라도 없으면 후보 안 상대 점수 그대로
+    assert combine_scores(per2 | {"narrative": {"p": 0.5, "q": 0.6}}, {}, set(), 2, ranges)[0]["score"] == combine_scores(
+        per2 | {"narrative": {"p": 0.5, "q": 0.6}}, {}, set(), 2)[0]["score"]
+    # 기준 범위가 없는 축만 있으면 기존 점수를 그대로 둔다
+    kept = combine_scores({"narrative": {"x": 0.7, "y": 0.6}}, {}, set(), 2)
+    before = [dict(r) for r in kept]
+    assert apply_display_scores(kept, {"narrative": {"x": 0.7, "y": 0.6}}, {}, {"content": (0, 1)}) == before
+
+
+def test_axis_pair_ranges():
+    vecs = {"content": {"a": [1, 0], "b": [0.8, 0.6], "c": [0, 1]}}
+    r = axis_pair_ranges(vecs, {})
+    assert set(r) == {"content"} and 0 <= r["content"][0] < r["content"][1] <= 0.81
 
 
 def test_blend_z():

@@ -24,6 +24,7 @@ from .repository import (
     WorkAnalysis,
     WorkFilter,
 )
+from .scoring import axis_pair_ranges
 from .style import style_similarities
 
 
@@ -51,6 +52,7 @@ class PostgresRepository:
         self.embedder = embedder
         self.pool = ThreadedConnectionPool(1, maxconn, dsn or database_url())
         self._profile_cols: Optional[dict[str, str]] = None  # get_profile이 읽을 수 있는 칸 (처음 호출 때 확인)
+        self._pair_ranges: Optional[dict[str, tuple[float, float]]] = None  # 처음 호출 때 계산, 특징이 저장되면 다시
 
     def close(self) -> None:
         self.pool.closeall()
@@ -333,7 +335,25 @@ class PostgresRepository:
 
         await self._run(fn)
 
+    async def pair_ranges(self) -> dict[str, tuple[float, float]]:
+        if self._pair_ranges is None:
+
+            def fn(cur):
+                cur.execute("SELECT work_id, style_stats, content_vec, narrative_vec, chunk_mean_vec FROM ng_features")
+                return cur.fetchall()
+
+            rows = await self._run(fn)
+            vectors: dict[str, dict[str, Any]] = {"content": {}, "narrative": {}, BASELINE_AXIS: {}}
+            for wid, style, content, narrative, chunk_mean in rows:
+                for axis, v in (("content", content), ("narrative", narrative), (BASELINE_AXIS, chunk_mean)):
+                    if v is not None:  # pgvector는 칸 형식에 따라 numpy 배열 또는 Vector 객체를 돌려준다
+                        vectors[axis][wid] = v.to_numpy() if hasattr(v, "to_numpy") else v
+            style_stats = {wid: s for wid, s, *_ in rows if s}
+            self._pair_ranges = await asyncio.to_thread(axis_pair_ranges, vectors, style_stats)
+        return self._pair_ranges
+
     async def save_features(self, work_id: str, f: Features) -> None:
+        self._pair_ranges = None
         def fn(cur):
             cur.execute(
                 "INSERT INTO ng_features (work_id, style_stats, content_vec, narrative_vec, chunk_mean_vec) "

@@ -90,6 +90,10 @@ class NovelRepository(Protocol):
         """작품 설명 글 {PROFILE_FIELDS 키: 글}. 비어 있는 항목은 뺀다."""
         ...
 
+    async def pair_ranges(self) -> dict[str, tuple[float, float]]:
+        """축마다 전체 작품 쌍 유사도의 (하위 1%, 상위 1%) 값. 표시용 점수의 기준 (scoring.axis_pair_ranges)."""
+        ...
+
 
 class AnalysisStore(Protocol):
     """작품 분석 파이프라인이 읽고 쓰는 저장소."""

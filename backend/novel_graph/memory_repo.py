@@ -16,6 +16,7 @@ from .repository import (
     WorkAnalysis,
     WorkFilter,
 )
+from .scoring import axis_pair_ranges
 from .style import style_similarities
 from .vecmath import cosine, cosine_matrix
 
@@ -146,6 +147,14 @@ class InMemoryRepository:
             return {}
         texts = {"narrative": a.narrative_description, "content": a.content_description}
         return {k: v for k, v in texts.items() if v}
+
+    async def pair_ranges(self) -> dict[str, tuple[float, float]]:
+        vectors = {
+            "content": {w: f.content_vec for w, f in self.features.items() if f.content_vec},
+            "narrative": {w: f.narrative_vec for w, f in self.features.items() if f.narrative_vec},
+            BASELINE_AXIS: {w: f.chunk_mean_vec for w, f in self.features.items() if f.chunk_mean_vec},
+        }
+        return axis_pair_ranges(vectors, {w: f.style_stats for w, f in self.features.items() if f.style_stats})
 
     # --- AnalysisStore ---
     async def list_work_ids(self) -> list[str]:

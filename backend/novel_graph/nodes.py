@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import math
 from typing import Any, Optional, Union
 
@@ -11,8 +12,10 @@ from .llm import chat_json, chat_text
 from .prompts import EXPLAIN, GENERAL, GROUNDED, LLM_PARAM_KEYS, ROUTER, LoadedPrompt, load
 from .repository import AXES, BASELINE_AXIS, Chunk, NovelRepository, WorkFilter
 from .config import SIM_CANDIDATES, TEXT_CHUNK_WEIGHT
-from .scoring import blend_z, combine_scores
+from .scoring import baseline_ranges, blend_z, combine_scores
 from .state import GraphState, RouterDecision
+
+log = logging.getLogger(__name__)
 
 # 시스템 프롬프트, 노드별 모델·토큰 설정, CONFIDENCE_THRESHOLD·CHUNK_K는 Langfuse에서 관리한다 (prompts.py 참고)
 TOP_K = 5
@@ -235,6 +238,15 @@ def make_nodes(repo: NovelRepository, model: Optional[str] = None, mode: str = "
         profile = await repo.get_profile(wid) if mode == "proposed" else {}
         return {"parts": [{"order": s["order"], "work": s["work"], "per_axis": per_axis, "profile": profile}]}
 
+    async def _pair_ranges() -> Optional[dict[str, tuple[float, float]]]:
+        """점수 기준: 전체 작품 쌍 유사도 분포 (scoring.combine_scores 참고). 구하지 못하면 후보 안 상대 위치로 점수를 매김."""
+        try:
+            ranges = await repo.pair_ranges()
+        except Exception as e:
+            log.warning("작품 쌍 유사도 기준을 구하지 못해 후보 안 상대 점수를 씁니다: %s", e)
+            return None
+        return baseline_ranges(ranges) if mode == "baseline_a" else ranges
+
     async def recommend_merge(state: GraphState) -> GraphState:
         """기준 작품이 여러 개면 축마다 유사도를 평균 내고, 기준 작품들은 결과에서 뺀다."""
         d = state["decision"]
@@ -246,7 +258,7 @@ def make_nodes(repo: NovelRepository, model: Optional[str] = None, mode: str = "
             per_axis[axis] = {wid: sum(m[wid] for m in maps) / len(maps) for wid in common}
         weights = {"content": 1.0} if mode == "baseline_a" else d.weights
         exclude = {p["work"]["work_id"] for p in parts}
-        ranked = combine_scores(per_axis, weights, exclude, TOP_K)
+        ranked = combine_scores(per_axis, weights, exclude, TOP_K, await _pair_ranges())
         header = f"{_quote_titles([p['work']['title'] for p in parts])}와(과) 유사한 작품:"
         basis = NL.join(f"<{p['work']['title']}>{NL}{profile_text(p['profile'])}" for p in parts if p.get("profile"))
         out = await _recommend_answer(ranked, header, per_axis, exclude, basis and f"[기준 작품]{NL}{basis}", state["query"])

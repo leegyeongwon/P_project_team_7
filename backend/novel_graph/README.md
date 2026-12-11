@@ -153,6 +153,36 @@ docker compose exec backend python -m novel_graph.eval.run qa \
 - `--model`을 주면 모든 노드가 그 모델을 씁니다(Baseline과 같은 LLM 조건). 주지 않으면 노드별 config의 모델을 씁니다.
 - 인용 정확도와 답변 적합성은 LLM이 판정하므로 사람이 일부를 교차 확인하세요.
 
+### 답변 적합성 채점 (`eval/judge.py`)
+질문에 정답 요점(`key_points`, 원문과 대조해 검수한 2~4개 사실과 근거 청크·인용문)이 있으면 항목별로 채점합니다. 없으면 질문·답변만 보는 1~5점 채점을 씁니다.
+
+| 항목 | 기준 | 점수 |
+|---|---|---|
+| 정확성 | 정답 요점·원문 인용과 모순되거나 틀린 진술이 있는가 | 1~5 |
+| 완전성 | 정답 요점마다 충족 1 / 부분 0.5 / 누락 0의 평균 | 0~1 |
+| 질문 대응 | 물은 것에 직접 답했는가, 관계없는 내용으로 채우지 않았는가 | 1~5 |
+| **적합성** | (정확성 + (1 + 4×완전성) + 질문 대응) / 3 | 1~5 |
+
+- 답변 보류("근거를 확인할 수 없습니다")는 LLM 없이 판정합니다. 원문에 답이 있는 질문(`answerable: true`)이면 최저점, 원문으로 답할 수 없는 질문이면 올바른 보류로 만점입니다.
+- 채점은 `--judge-samples`번(기본 2) 반복해 평균하고, 반복 간 차이(`judge_spread_mean`)를 함께 기록합니다. 채점 모델(`--judge-model`)은 답변 모델과 다르게 둡니다.
+- 결과에는 전체·질문 범주별 평균(`rubric`, `rubric_by_category`), 잘못된 보류 수, 질문별 요점 판정과 오류 진술이 들어갑니다.
+
+```bash
+docker compose exec backend python -m novel_graph.eval.run qa \
+  --questions novel_graph/eval/sets/reading_questions.json --split dev \
+  --model gemini-lite --judge-model gpt-mini --out qa_dev.json
+```
+
+### 사람 채점과의 일치도 (`eval/agreement.py`)
+LLM 채점을 믿을 수 있는지 사람 채점과 비교합니다.
+```bash
+# 답변 20개를 뽑아 채점용 CSV 생성 (LLM 점수는 넣지 않음)
+python -m novel_graph.eval.agreement export qa_dev.json human.csv --n 20
+# CSV의 accuracy, responsiveness(1~5), point_1..4(covered/partial/missing)를 채운 뒤
+python -m novel_graph.eval.agreement score qa_dev.json human.csv
+```
+순위 상관(Spearman), 평균 절대 차이, 요점 판정 일치율을 출력합니다.
+
 ## 환경 변수
 | 이름 | 기본값 | 설명 |
 |---|---|---|

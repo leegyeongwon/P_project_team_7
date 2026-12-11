@@ -344,3 +344,81 @@ def test_bm25_and_rrf():
     assert s[1] == max(s)  # 드문 단어(weir, drowned)가 많은 청크가 위
     assert rrf([["x", "y"], ["y", "z"]], 2) == ["y", "x"]
     assert hybrid_ids(["a", "c"], docs, "weir drowned", 2)[0] in {"a", "b"} and "b" in hybrid_ids(["a", "c"], docs, "weir drowned", 2)
+
+
+def test_rubric_judge(monkeypatch):
+    from novel_graph.eval import judge
+
+    ref = {"answerable": True, "key_points": [{"point": "p1", "quote": "q1"}, {"point": "p2"}]}
+    # 보류: 원문에 답이 있으면 최저점, 없으면 올바른 보류로 만점 (LLM 호출 없음)
+    low = run(judge.judge_answer("q", "제공된 원문에서 근거를 확인할 수 없습니다.", [], ref))
+    assert low["abstained"] and not low["correct_abstention"] and low["relevance"] == 1.0
+    ok = run(judge.judge_answer("q", "제공된 원문에서 근거를 확인할 수 없습니다.", [], {"answerable": False, "key_points": []}))
+    assert ok["correct_abstention"] and ok["relevance"] == 5.0
+
+    calls = []
+
+    async def fake_json(system, user, schema, model=None, **kw):
+        calls.append(user)
+        first = len(calls) == 1
+        return judge.RubricJudgement(
+            reasoning="r",
+            key_points=["covered", "partial"] if first else ["covered"],  # 모자란 요점은 누락으로
+            errors=[],
+            accuracy=5 if first else 4,
+            responsiveness=4,
+        )
+
+    monkeypatch.setattr(judge.llm, "chat_json", fake_json)
+    r = run(judge.judge_answer("q", "answer", [{"claim": "c", "quote": "qq"}], ref, n=2))
+    assert len(calls) == 2 and "p1" in calls[0] and '원문: "q1"' in calls[0] and "qq" in calls[0]
+    assert r["completeness"] == pytest.approx((0.75 + 0.5) / 2) and r["accuracy"] == 4.5
+    assert r["relevance"] == pytest.approx(judge.overall(4.5, 0.625, 4.0)) and r["spread"] > 0
+    s = judge.summarize([r, low])
+    assert s["n"] == 2 and s["abstained"] == 1 and s["wrong_abstention"] == 1
+
+
+def test_agreement_spearman_and_score(tmp_path):
+    from novel_graph.eval import agreement
+
+    assert agreement.spearman([1, 2, 3, 4], [10, 20, 30, 40]) == pytest.approx(1.0)
+    assert agreement.spearman([1, 2, 3, 4], [4, 3, 2, 1]) == pytest.approx(-1.0)
+    j = lambda rel, st: {"abstained": False, "relevance": rel, "point_status": [st]}
+    result = {"proposed": {"details": [
+        {"id": "a", "question": "qa", "answer": "x", "judge": j(4.5, ["covered", "covered"])},
+        {"id": "b", "question": "qb", "answer": "y", "judge": j(2.0, ["missing", "partial"])},
+        {"id": "c", "question": "qc", "answer": "z", "judge": j(3.0, ["partial", "missing"])},
+    ]}}
+    path = tmp_path / "h.csv"
+    assert agreement.export(result, str(path), 5, "proposed", {"a": [{"point": "p"}]}) == 3
+    rows = list(__import__("csv").DictReader(open(path, encoding="utf-8-sig")))
+    marks = {"a": ("5", "5", "covered", "covered"), "b": ("2", "2", "missing", "missing"), "c": ("3", "4", "partial", "missing")}
+    for r in rows:
+        r["accuracy"], r["responsiveness"], r["point_1"], r["point_2"] = marks[r["id"]]
+    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+        w = __import__("csv").DictWriter(f, agreement.FIELDS)
+        w.writeheader()
+        w.writerows(rows)
+    s = agreement.score(result, str(path), "proposed")
+    assert s["n"] == 3 and s["spearman"] == pytest.approx(1.0) and s["point_agreement"] == pytest.approx(5 / 6)
+
+
+def test_qa_retries_graph_errors(monkeypatch):
+    from novel_graph.eval import run as ev
+
+    monkeypatch.setattr(ev, "QA_RETRY_WAIT", 0)
+
+    class G:
+        def __init__(self, fails):
+            self.n, self.fails = 0, fails
+
+        async def ainvoke(self, state):
+            self.n += 1
+            return {"error": "429"} if self.n <= self.fails else {"answer": "ok"}
+
+    g = G(2)
+    res, _ = run(ev._ask_with_retry(g, "q"))
+    assert res == {"answer": "ok"} and g.n == 3
+    g = G(99)
+    res, _ = run(ev._ask_with_retry(g, "q"))
+    assert res.get("error") and g.n == ev.QA_RETRIES + 1

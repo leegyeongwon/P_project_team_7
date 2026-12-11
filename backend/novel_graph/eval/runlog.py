@@ -58,6 +58,7 @@ async def build_run_meta(repo, command: str, params: Optional[dict] = None) -> d
             "router": await _prompt_meta(prompts.ROUTER),
             "general": await _prompt_meta(prompts.GENERAL),
             "grounded": await _prompt_meta(prompts.GROUNDED),
+            "explain": await _prompt_meta(prompts.EXPLAIN),
             "segment": _h(analysis.SEGMENT_SYSTEM),
             "synthesis": _h(analysis.SYNTH_SYSTEM),
         },

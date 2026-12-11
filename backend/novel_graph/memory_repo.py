@@ -4,6 +4,8 @@ from typing import Optional
 
 import numpy as np
 
+from .lexical import hybrid_ids
+
 from .embeddings import Embedder
 from .repository import (
     BASELINE_AXIS,
@@ -14,6 +16,7 @@ from .repository import (
     WorkAnalysis,
     WorkFilter,
 )
+from .scoring import axis_pair_ranges
 from .style import style_similarities
 from .vecmath import cosine, cosine_matrix
 
@@ -106,7 +109,9 @@ class InMemoryRepository:
         scored.sort(key=lambda x: x[1], reverse=True)
         return scored[:limit]
 
-    async def search_chunks(self, query: str, work_ids: Optional[list[str]], limit: int) -> list[Chunk]:
+    async def search_chunks(
+        self, query: str, work_ids: Optional[list[str]], limit: int, keyword_query: Optional[str] = None
+    ) -> list[Chunk]:
         if self.embedder is None:
             raise RuntimeError("embedder가 필요합니다")
         ids = work_ids if work_ids else list(self.chunk_vecs)
@@ -122,6 +127,10 @@ class InMemoryRepository:
             return []
         q = (await self.embedder.embed([query]))[0]
         sims = cosine_matrix(q, np.asarray(mats, dtype=np.float32))
+        if keyword_query and work_ids:
+            vec_ids = [rows[i].chunk_id for i in np.argsort(-sims)[:40]]
+            by_id = {c.chunk_id: c for c in rows}
+            return [by_id[i] for i in hybrid_ids(vec_ids, {i: c.text for i, c in by_id.items()}, keyword_query, limit)]
         order = np.argsort(-sims)[:limit]
         return [rows[i] for i in order]
 
@@ -131,6 +140,21 @@ class InMemoryRepository:
             return None
         chars = ", ".join(c.get("name", "") for c in a.characters[:8])
         return f"{a.summary}\n주요 인물: {chars}" if chars else a.summary
+
+    async def get_profile(self, work_id: str) -> dict[str, str]:
+        a = self.analyses.get(work_id)
+        if a is None:
+            return {}
+        texts = {"narrative": a.narrative_description, "content": a.content_description}
+        return {k: v for k, v in texts.items() if v}
+
+    async def pair_ranges(self) -> dict[str, tuple[float, float]]:
+        vectors = {
+            "content": {w: f.content_vec for w, f in self.features.items() if f.content_vec},
+            "narrative": {w: f.narrative_vec for w, f in self.features.items() if f.narrative_vec},
+            BASELINE_AXIS: {w: f.chunk_mean_vec for w, f in self.features.items() if f.chunk_mean_vec},
+        }
+        return axis_pair_ranges(vectors, {w: f.style_stats for w, f in self.features.items() if f.style_stats})
 
     # --- AnalysisStore ---
     async def list_work_ids(self) -> list[str]:

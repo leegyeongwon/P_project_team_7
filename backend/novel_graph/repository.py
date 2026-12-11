@@ -7,6 +7,13 @@ AXES: tuple[Axis, ...] = ("style", "content", "narrative")
 # 비교 실험용: 청크 임베딩 평균 벡터
 BASELINE_AXIS = "chunk_mean"
 SimAxis = Literal["style", "content", "narrative", "chunk_mean"]
+# 추천 이유 설명에 쓰는 작품 설명 글: 키 -> ng_analysis 칸
+PROFILE_FIELDS = {
+    "narrative": "narrative_description",
+    "content": "content_description",
+    "mood": "mood_description",
+    "style": "style_description",
+}
 
 
 @dataclass
@@ -68,14 +75,24 @@ class NovelRepository(Protocol):
         ...
 
     async def search_chunks(
-        self, query: str, work_ids: Optional[list[str]], limit: int
-    ) -> list[Chunk]: ...
+        self, query: str, work_ids: Optional[list[str]], limit: int, keyword_query: Optional[str] = None
+    ) -> list[Chunk]:
+        """질의 임베딩과 가까운 청크. keyword_query가 있고 작품이 지정되면 그 작품 청크의 BM25 순위와 합친다(lexical.hybrid_ids)."""
+        ...
 
     async def works_by_text(self, query: str, axis: SimAxis, limit: int) -> list[tuple[str, float]]:
         """질의 문장 임베딩과 작품 벡터(내용/서사/청크 평균)의 코사인 유사도 상위 작품."""
         ...
 
     async def get_analysis(self, work_id: str) -> Optional[str]: ...
+
+    async def get_profile(self, work_id: str) -> dict[str, str]:
+        """작품 설명 글 {PROFILE_FIELDS 키: 글}. 비어 있는 항목은 뺀다."""
+        ...
+
+    async def pair_ranges(self) -> dict[str, tuple[float, float]]:
+        """축마다 전체 작품 쌍 유사도의 (하위 1%, 상위 1%) 값. 표시용 점수의 기준 (scoring.axis_pair_ranges)."""
+        ...
 
 
 class AnalysisStore(Protocol):
